@@ -58,6 +58,24 @@ Outputs in `outputs/jerry_out/`:
 - `jerry_tracked.mp4`: clip with Jerry's mask and bounding box (H.264)
 - `jerry_bbox.csv`: per-frame `frame, visible, x1, y1, x2, y2, cx, cy`
 
+### Whole video (per shot)
+
+```bash
+PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py
+```
+
+`track_full.py` splits the video into shots with ffmpeg scene detection and opens the click window once
+per shot. Click Jerry, or press Enter with no points to skip a shot he isn't in. After all shots are
+annotated, SAM2 tracks each shot separately; long shots are processed in chunks of `--max-chunk` frames
+so memory stays bounded. Outputs in `outputs/full/`:
+
+- `jerry_full.mp4`: the full video (at `--fps`, default 8) with Jerry's mask, box, shot id and timestamp
+- `jerry_full.csv`: per-frame `frame, time_s, shot, visible, x1, y1, x2, y2, cx, cy, area`
+
+Every stage is cached (`shots.json`, `prompts.json`, `masks/`), so an interrupted run resumes where it
+stopped. Use `--redo 3 7` to re-click and re-track specific shots, and `--start` / `--end` to work on a
+part of the video.
+
 Notes:
 
 - SAM2 loads every frame into memory; keep clips ≤ 20 s and use `--fps` to subsample.
