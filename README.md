@@ -73,8 +73,15 @@ so memory stays bounded. Outputs in `outputs/full/`:
 - `jerry_full.csv`: per-frame `frame, time_s, shot, visible, x1, y1, x2, y2, cx, cy, area`
 
 Every stage is cached (`shots.json`, `prompts.json`, `masks/`), so an interrupted run resumes where it
-stopped. Use `--redo 3 7` to re-click and re-track specific shots, and `--start` / `--end` to work on a
-part of the video.
+stopped. Press Esc (or close the window) to stop annotating; the shots answered so far are kept.
+
+Saved clicks are matched to shots by their time in the original video, so they are reused even after
+changing `--fps`, `--start` / `--end` or `--scene-threshold`, and `--import-clicks outputs/other_run`
+reuses clicks from another output folder of the same video.
+
+- `--redo 3 7`: re-click and re-track specific shots
+- `--redo-skipped`: re-click every shot currently marked as skip
+- `--no-annotate`: open no click windows; track and render only what is annotated so far
 
 Notes:
 

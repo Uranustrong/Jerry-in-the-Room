@@ -20,6 +20,16 @@ Usage (from the project root):
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --start 00:00:30 --end 00:02:00 --out outputs/full_test
   # re-click specific shots (their tracking is redone too):
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --redo 3 7
+  # re-click every shot that was marked "skip":
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --redo-skipped
+  # track/render only what is annotated so far, without opening any click window:
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --no-annotate
+
+Reusing clicks:
+  Clicks are matched to shots by their time in the original video, so they survive changes to
+  --fps, --start/--end and --scene-threshold. A shot gets a saved click if the click time falls
+  inside it, and a saved "skip" if it lies entirely inside a previously skipped shot; anything else
+  is asked again. --import-clicks DIR reuses clicks from another output folder of the same video.
 
 Controls in the click window:
   Left / Right arrow : previous / next frame within the shot
@@ -28,6 +38,7 @@ Controls in the click window:
   Right click        : mark background / Tom
   Backspace          : clear points on the current frame
   Enter              : confirm (no points anywhere in the shot = Jerry not in this shot, skip)
+  Esc / close window : stop annotating; progress so far is saved, the current shot is asked next time
 """
 import argparse
 import csv
@@ -57,6 +68,11 @@ p.add_argument("--model", default="tiny", choices=["tiny", "small", "base_plus",
 p.add_argument("--ckpt-dir", default=str(ROOT / "sam2" / "checkpoints"))
 p.add_argument("--out", default=str(ROOT / "outputs" / "full"))
 p.add_argument("--redo", type=int, nargs="*", default=[], help="shot ids to re-annotate and re-track")
+p.add_argument("--redo-skipped", action="store_true", help="re-annotate every shot currently marked as skip")
+p.add_argument("--import-clicks", nargs="*", default=[], metavar="DIR",
+               help="other output folders (same video) whose saved clicks should be reused")
+p.add_argument("--no-annotate", action="store_true",
+               help="do not open click windows; track and render only the shots annotated so far")
 args = p.parse_args()
 
 out = Path(args.out)
@@ -79,6 +95,43 @@ def load_json(path, default):
 
 def save_json(path, obj):
     path.write_text(json.dumps(obj, indent=1))
+
+
+def parse_time(s):
+    """'hh:mm:ss', 'mm:ss' or seconds -> seconds (None -> 0)."""
+    return sum(float(v) * 60 ** i for i, v in enumerate(reversed(s.split(":")))) if s else 0.0
+
+
+def load_click_records(folder):
+    """
+    Read the clicks saved in an output folder and convert them to time-based records
+    (seconds in the original video), so they can be matched to shots under any settings.
+    Each record: {"t0", "t1"} = shot time range, plus {"t", "points", "labels"} if clicked (else a skip).
+    """
+    folder = Path(folder)
+    old_meta = load_json(folder / "meta.json", None)
+    old_shots = load_json(folder / "shots.json", None)
+    old_prompts = load_json(folder / "prompts.json", None)
+    if not (old_meta and old_shots and old_prompts):
+        return []
+    if old_meta["video"] != os.path.abspath(args.video):
+        print(f"  ignoring clicks in {folder}: they belong to a different video")
+        return []
+    off, f = parse_time(old_meta["start"]), old_meta["fps"]
+    records = []
+    for sid, pr in old_prompts.items():
+        a, b = old_shots["shots"][int(sid)]
+        rec = {"t0": off + a / f, "t1": off + b / f}
+        if pr:
+            rec.update(t=off + pr["frame"] / f, points=pr["points"], labels=pr["labels"])
+        records.append(rec)
+    return records
+
+
+# Read saved clicks before anything below can invalidate them (current folder first = highest priority)
+click_records = load_click_records(out)
+for d in args.import_clicks:
+    click_records += load_click_records(d)
 
 
 # ---------- 1. Extract frames ----------
@@ -134,14 +187,55 @@ print(f"{len(shot_ranges)} shots")
 
 # ---------- 3. Annotate (one click window per shot) ----------
 prompts = load_json(prompts_path, {})  # shot id (str) -> {"frame": global idx, "points": [...], "labels": [...]} or None (skip)
-for sid in args.redo:
+offset = parse_time(args.start)  # frame gi is at time offset + gi / fps in the original video
+
+# Fill shots that have no answer yet from the saved click records (matched by time).
+# Cut positions shift by a frame or so between settings, so a click is matched by its *shot*:
+# it goes to the new shot that overlaps its old shot the most, and is moved inside that overlap.
+shot_times = [(offset + a / args.fps, offset + b / args.fps) for a, b in shot_ranges]
+n_click = n_skip = 0
+for r in click_records:
+    if "t" not in r:
+        continue
+    overlaps = [min(T1, r["t1"]) - max(T0, r["t0"]) for T0, T1 in shot_times]
+    sid = int(np.argmax(overlaps)) if overlaps else 0
+    if not overlaps or overlaps[sid] <= 0 or str(sid) in prompts:
+        continue
+    a, b = shot_ranges[sid]
+    lo = max(a, int(np.ceil((max(shot_times[sid][0], r["t0"]) - offset) * args.fps)))
+    hi = min(b - 1, int(np.floor((min(shot_times[sid][1], r["t1"]) - offset) * args.fps - 1e-6)))
+    gi = min(max(round((r["t"] - offset) * args.fps), lo), max(lo, hi))
+    prompts[str(sid)] = {"frame": gi, "points": r["points"], "labels": r["labels"]}
+    n_click += 1
+# A shot inherits "skip" only if it lies entirely inside a previously skipped shot (one frame of slack)
+eps = 1.0 / args.fps
+for sid, (T0, T1) in enumerate(shot_times):
+    if str(sid) not in prompts and any(
+            "t" not in r and r["t0"] - eps <= T0 and T1 <= r["t1"] + eps for r in click_records):
+        prompts[str(sid)] = None
+        n_skip += 1
+if n_click or n_skip:
+    print(f"Reused saved clicks: {n_click} shots clicked, {n_skip} shots skipped")
+
+redo = set(args.redo)
+if args.redo_skipped:
+    redo |= {int(sid) for sid, pr in prompts.items() if pr is None}
+for sid in sorted(redo):
     prompts.pop(str(sid), None)
     (masks_dir / f"shot_{sid:03d}.npz").unlink(missing_ok=True)
+save_json(prompts_path, prompts)
+
+
+QUIT = "quit"
 
 
 def annotate_shot(sid, a, b):
-    """Show the click window for frames [a, b). Returns a prompt dict, or None if skipped."""
-    sel = {"idx": a, "pts": {}, "last": None}
+    """
+    Show the click window for frames [a, b).
+    Returns a prompt dict, None if the shot was skipped (Enter with no points),
+    or QUIT if the window was closed / Esc was pressed without confirming.
+    """
+    sel = {"idx": a, "pts": {}, "last": None, "confirmed": False}
     fig, ax = plt.subplots(figsize=(10, 6))
 
     def cur_pts():
@@ -180,12 +274,17 @@ def annotate_shot(sid, a, b):
             sel["pts"][sel["idx"]] = ([], [])
             redraw()
         elif e.key in ("enter", "return"):
+            sel["confirmed"] = True
+            plt.close(fig)
+        elif e.key == "escape":
             plt.close(fig)
 
     fig.canvas.mpl_connect("button_press_event", on_click)
     fig.canvas.mpl_connect("key_press_event", on_key)
     redraw()
     plt.show()
+    if not sel["confirmed"]:
+        return QUIT
 
     # Prefer the frame shown when Enter was pressed; fall back to the last frame clicked on
     idx = sel["idx"] if cur_pts()[0] else sel["last"]
@@ -196,11 +295,20 @@ def annotate_shot(sid, a, b):
 
 
 todo = [sid for sid in range(len(shot_ranges)) if str(sid) not in prompts]
-if todo:
-    print(f"Annotating {len(todo)} shots (progress is saved after each shot)")
-for sid in todo:
+if todo and args.no_annotate:
+    print(f"--no-annotate: {len(todo)} shots without clicks are left untracked")
+elif todo:
+    print(f"Annotating {len(todo)} shots (progress is saved after each shot; Esc to stop)")
+for sid in [] if args.no_annotate else todo:
     a, b = shot_ranges[sid]
-    prompts[str(sid)] = annotate_shot(sid, a, b)
+    result = annotate_shot(sid, a, b)
+    if result == QUIT:
+        left = len(todo) - todo.index(sid)
+        raise SystemExit(
+            f"Stopped at shot {sid}; clicks so far are saved in {prompts_path}.\n"
+            f"Run the same command again to annotate the remaining {left} shots, "
+            "or add --no-annotate to track only what is annotated.")
+    prompts[str(sid)] = result
     save_json(prompts_path, prompts)
     status = "skipped" if prompts[str(sid)] is None else f"prompt on frame {prompts[str(sid)]['frame']}"
     print(f"  shot {sid}: frames {a}-{b - 1}, {status}")
@@ -288,8 +396,6 @@ ff = subprocess.Popen(
      str(video_path)],
     stdin=subprocess.PIPE,
 )
-# Timestamps in the CSV are relative to the original video ("hh:mm:ss", "mm:ss" or seconds)
-offset = sum(float(v) * 60 ** i for i, v in enumerate(reversed(args.start.split(":")))) if args.start else 0.0
 n_visible = 0
 with open(out / "jerry_full.csv", "w", newline="") as f:
     cw = csv.writer(f)
