@@ -94,6 +94,9 @@ reuses clicks from another output folder of the same video.
 Notes:
 
 - SAM2 loads every frame into memory; keep clips ≤ 20 s and use `--fps` to subsample.
+- You don't need to mark every frame: a few frames per shot (where Jerry's look changes) is enough.
+  `track_full.py` lets each frame use only the 4 closest marked frames (`--max-cond-frames`); with
+  SAM2's default of "all marked frames", tracking slows down sharply as marks pile up.
 - Tracking can lose Jerry at scene cuts; run one shot at a time.
 - On Apple Silicon (MPS), the tiny model runs at roughly 1.3–1.5 s per frame.
 - Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.

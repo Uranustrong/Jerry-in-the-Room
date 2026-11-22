@@ -75,6 +75,9 @@ p.add_argument("--fps", type=float, default=8, help="processing fps (lower = fas
 p.add_argument("--scene-threshold", type=float, default=0.3, help="ffmpeg scene score above which a cut is detected")
 p.add_argument("--max-chunk", type=int, default=160, help="max frames SAM2 loads at once (memory bound)")
 p.add_argument("--model", default="tiny", choices=["tiny", "small", "base_plus", "large"])
+p.add_argument("--max-cond-frames", type=int, default=4,
+               help="each frame attends only to this many temporally closest marked frames "
+                    "(SAM2 default -1 = all, which gets very slow when many frames are marked)")
 p.add_argument("--ckpt-dir", default=str(ROOT / "sam2" / "checkpoints"))
 p.add_argument("--out", default=str(ROOT / "outputs" / "full"))
 p.add_argument("--redo", type=int, nargs="*", default=[], help="shot ids to re-annotate and re-track")
@@ -396,6 +399,7 @@ if to_track:
         f"configs/sam2.1/sam2.1_hiera_{cfg}.yaml",
         os.path.join(args.ckpt_dir, f"sam2.1_hiera_{args.model}.pt"),
         device=device,
+        hydra_overrides_extra=[f"++model.max_cond_frames_in_attn={args.max_cond_frames}"],
     )
     total = sum(shot_ranges[s][1] - shot_ranges[s][0] for s in to_track)
     print(f"Tracking {len(to_track)} shots ({total} frames) on {device}")
