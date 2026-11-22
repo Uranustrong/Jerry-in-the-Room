@@ -22,6 +22,10 @@ Usage (from the project root):
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --redo 3 7
   # re-click every shot that was marked "skip":
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --redo-skipped
+  # work on specific shots only: annotate (if needed), track, and render just those shots
+  # to outputs/full/shots/shot_XXX.mp4 (+ .csv); the full video is not re-rendered:
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --shots 3
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --shots 3 --redo 3   # re-click shot 3 and check it
   # track/render only what is annotated so far, without opening any click window:
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --no-annotate
 
@@ -72,6 +76,8 @@ p.add_argument("--redo", type=int, nargs="*", default=[], help="shot ids to re-a
 p.add_argument("--redo-skipped", action="store_true", help="re-annotate every shot currently marked as skip")
 p.add_argument("--import-clicks", nargs="*", default=[], metavar="DIR",
                help="other output folders (same video) whose saved clicks should be reused")
+p.add_argument("--shots", type=int, nargs="+", default=None, metavar="ID",
+               help="process only these shot ids; renders each to shots/shot_XXX.mp4 instead of the full video")
 p.add_argument("--no-annotate", action="store_true",
                help="do not open click windows; track and render only the shots annotated so far")
 args = p.parse_args()
@@ -196,6 +202,11 @@ if shots is None or shots.get("threshold") != args.scene_threshold:
     prompts_path.unlink(missing_ok=True)
 shot_ranges = shots["shots"]
 print(f"{len(shot_ranges)} shots")
+if args.shots:
+    bad = [sid for sid in args.shots if not 0 <= sid < len(shot_ranges)]
+    if bad:
+        raise SystemExit(f"--shots: no such shot(s) {bad}; valid ids are 0-{len(shot_ranges) - 1}")
+selected = set(args.shots) if args.shots else set(range(len(shot_ranges)))
 
 # ---------- 3. Annotate (one click window per shot) ----------
 # shot id (str) -> {"clicks": [{"frame": global idx, "points": [[x, y], ...], "labels": [1/0, ...]}, ...]}
@@ -243,7 +254,7 @@ if n_click or n_skip:
 
 redo = set(args.redo)
 if args.redo_skipped:
-    redo |= {int(sid) for sid, pr in prompts.items() if pr is None}
+    redo |= {int(sid) for sid, pr in prompts.items() if pr is None and int(sid) in selected}
 for sid in sorted(redo):
     prompts.pop(str(sid), None)
     (masks_dir / f"shot_{sid:03d}.npz").unlink(missing_ok=True)
@@ -320,14 +331,21 @@ def annotate_shot(sid, a, b):
     return {"clicks": clicks} if clicks else None
 
 
-todo = [sid for sid in range(len(shot_ranges)) if str(sid) not in prompts]
+todo = [sid for sid in sorted(selected) if str(sid) not in prompts]
+if redo and not args.shots:
+    # --redo / --redo-skipped on their own: ask only about those shots; other unanswered shots wait
+    waiting = [sid for sid in todo if sid not in redo]
+    todo = [sid for sid in todo if sid in redo]
+    if waiting:
+        print(f"Not asking now about other unanswered shots {waiting} (run without --redo to annotate them)")
 if todo and args.no_annotate:
-    print(f"--no-annotate: {len(todo)} shots without clicks are left untracked")
+    print(f"--no-annotate: shots {todo} have no clicks and are left untracked")
 elif todo:
-    print(f"Annotating {len(todo)} shots (progress is saved after each shot; Esc to stop)")
+    print(f"Annotating shots {todo} (progress is saved after each shot; Esc to stop)")
 else:
-    n_skipped = sum(1 for pr in prompts.values() if pr is None)
-    print(f"All shots already annotated ({len(prompts) - n_skipped} clicked, {n_skipped} skipped). "
+    n_skipped = sum(1 for sid in selected if prompts[str(sid)] is None)
+    print(f"{'Selected' if args.shots else 'All'} shots already annotated "
+          f"({len(selected) - n_skipped} clicked, {n_skipped} skipped). "
           "Use --redo-skipped or --redo <shot ids> to annotate again.")
 for sid in [] if args.no_annotate else todo:
     a, b = shot_ranges[sid]
@@ -345,7 +363,7 @@ for sid in [] if args.no_annotate else todo:
     print(f"  shot {sid}: frames {a}-{b - 1}, {status}")
 
 # ---------- 4. Track each shot with SAM2 ----------
-to_track = [sid for sid in range(len(shot_ranges))
+to_track = [sid for sid in sorted(selected)
             if prompts.get(str(sid)) and not (masks_dir / f"shot_{sid:03d}.npz").exists()]
 if to_track:
     from sam2.build_sam import build_sam2_video_predictor
@@ -440,43 +458,62 @@ for n_done, sid in enumerate(to_track, 1):
             arr[gi - a] = m
     np.savez_compressed(masks_dir / f"shot_{sid:03d}.npz", masks=np.packbits(arr, axis=-1), width=w)
 
-# ---------- 5. Render full-length video + CSV ----------
+# ---------- 5. Render video + CSV ----------
+def render(shot_ids, video_path, csv_path):
+    """Write the given shots (in order) as one H.264 video plus a per-frame CSV. Returns (visible, total) frames."""
+    ff = subprocess.Popen(
+        ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
+         "-r", str(args.fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+         str(video_path)],
+        stdin=subprocess.PIPE,
+    )
+    n_visible = n_total = 0
+    with open(csv_path, "w", newline="") as f:
+        cw = csv.writer(f)
+        cw.writerow(["frame", "time_s", "shot", "visible", "x1", "y1", "x2", "y2", "cx", "cy", "area"])
+        for sid in shot_ids:
+            a, b = shot_ranges[sid]
+            mpath = masks_dir / f"shot_{sid:03d}.npz"
+            shot_masks = None
+            if mpath.exists():
+                d = np.load(mpath)
+                shot_masks = np.unpackbits(d["masks"], axis=-1, count=int(d["width"])).astype(bool)
+            for gi in range(a, b):
+                frame = cv2.imread(str(frames_dir / frame_names[gi]))
+                m = shot_masks[gi - a] if shot_masks is not None else None
+                t = round(offset + gi / args.fps, 3)
+                if m is not None and m.any():
+                    overlay = frame.copy(); overlay[m] = (255, 144, 30)
+                    frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
+                    ys, xs = np.nonzero(m)
+                    x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+                    cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(frame, "Jerry", (x1, max(y1 - 5, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+                    cw.writerow([gi, t, sid, 1, x1, y1, x2, y2, (x1 + x2) / 2, (y1 + y2) / 2, int(m.sum())])
+                    n_visible += 1
+                else:
+                    cw.writerow([gi, t, sid, 0, "", "", "", "", "", "", 0])
+                cv2.putText(frame, f"shot {sid}  t={t:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                            (255, 255, 255), 1)
+                ff.stdin.write(frame.tobytes())
+                n_total += 1
+    ff.stdin.close()
+    assert ff.wait() == 0, "ffmpeg encoding failed"
+    return n_visible, n_total
+
+
 print("Rendering ...")
-video_path = out / "jerry_full.mp4"
-ff = subprocess.Popen(
-    ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}",
-     "-r", str(args.fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-     str(video_path)],
-    stdin=subprocess.PIPE,
-)
-n_visible = 0
-with open(out / "jerry_full.csv", "w", newline="") as f:
-    cw = csv.writer(f)
-    cw.writerow(["frame", "time_s", "shot", "visible", "x1", "y1", "x2", "y2", "cx", "cy", "area"])
-    for sid, (a, b) in enumerate(shot_ranges):
-        mpath = masks_dir / f"shot_{sid:03d}.npz"
-        shot_masks = None
-        if mpath.exists():
-            d = np.load(mpath)
-            shot_masks = np.unpackbits(d["masks"], axis=-1, count=int(d["width"])).astype(bool)
-        for gi in range(a, b):
-            frame = cv2.imread(str(frames_dir / frame_names[gi]))
-            m = shot_masks[gi - a] if shot_masks is not None else None
-            t = round(offset + gi / args.fps, 3)
-            if m is not None and m.any():
-                overlay = frame.copy(); overlay[m] = (255, 144, 30)
-                frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
-                ys, xs = np.nonzero(m)
-                x1, y1, x2, y2 = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                cv2.putText(frame, "Jerry", (x1, max(y1 - 5, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-                cw.writerow([gi, t, sid, 1, x1, y1, x2, y2, (x1 + x2) / 2, (y1 + y2) / 2, int(m.sum())])
-                n_visible += 1
-            else:
-                cw.writerow([gi, t, sid, 0, "", "", "", "", "", "", 0])
-            cv2.putText(frame, f"shot {sid}  t={t:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            ff.stdin.write(frame.tobytes())
-ff.stdin.close()
-assert ff.wait() == 0, "ffmpeg encoding failed"
-print(f"Done! Jerry visible in {n_visible}/{n_frames} frames")
-print(f"Output: {video_path}, {out / 'jerry_full.csv'}")
+if args.shots:
+    shots_out = out / "shots"
+    shots_out.mkdir(exist_ok=True)
+    for sid in sorted(selected):
+        state = ("skipped" if prompts.get(str(sid), "") is None else
+                 "not annotated" if str(sid) not in prompts else
+                 "not tracked" if not (masks_dir / f"shot_{sid:03d}.npz").exists() else "tracked")
+        vis, tot = render([sid], shots_out / f"shot_{sid:03d}.mp4", shots_out / f"shot_{sid:03d}.csv")
+        print(f"  shot {sid} ({state}): Jerry visible in {vis}/{tot} frames -> {shots_out / f'shot_{sid:03d}.mp4'}")
+    print("Full video not re-rendered (--shots); run without --shots to update jerry_full.mp4")
+else:
+    vis, tot = render(range(len(shot_ranges)), out / "jerry_full.mp4", out / "jerry_full.csv")
+    print(f"Done! Jerry visible in {vis}/{tot} frames")
+    print(f"Output: {out / 'jerry_full.mp4'}, {out / 'jerry_full.csv'}")

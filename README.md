@@ -81,7 +81,11 @@ Saved clicks are matched to shots by their time in the original video, so they a
 changing `--fps`, `--start` / `--end` or `--scene-threshold`, and `--import-clicks outputs/other_run`
 reuses clicks from another output folder of the same video.
 
-- `--redo 3 7`: re-click and re-track specific shots
+- `--shots 3 5`: work on these shots only (annotate if needed, track, then render each one to
+  `outputs/full/shots/shot_XXX.mp4` + `.csv`); the full video is left as it is.
+  `--shots 3 --redo 3` re-clicks one shot and shows its new result.
+- `--redo 3 7`: re-click and re-track specific shots (only these shots are asked; other unanswered
+  shots wait for a run without `--redo`)
 - `--redo-skipped`: re-click every shot currently marked as skip
 - `--no-annotate`: open no click windows; track and render only what is annotated so far
 
