@@ -40,10 +40,15 @@ Controls in the click window:
   Down / Up arrow    : jump 10 frames back / forward
   Left click         : mark Jerry
   Right click        : mark background / Tom
+  [ / ]              : jump to the previous / next frame that has marks
   Backspace          : clear points on the current frame
   Enter              : confirm; clicks on *every* frame of the shot are kept and all are used
                        (no points anywhere in the shot = Jerry not in this shot, skip)
   Esc / close window : stop annotating; progress so far is saved, the current shot is asked next time
+                       (a shot being redone keeps its previous marks and tracking)
+
+Redo (--redo / --redo-skipped) opens the window with the shot's existing marks already drawn, so you
+can add to them, clear single frames with Backspace, or press Enter to keep them unchanged.
 """
 import argparse
 import csv
@@ -255,22 +260,25 @@ if n_click or n_skip:
 redo = set(args.redo)
 if args.redo_skipped:
     redo |= {int(sid) for sid, pr in prompts.items() if pr is None and int(sid) in selected}
-for sid in sorted(redo):
-    prompts.pop(str(sid), None)
-    (masks_dir / f"shot_{sid:03d}.npz").unlink(missing_ok=True)
+# Redo shots keep their old answer until a new one is confirmed with Enter: the click window opens
+# with the old marks pre-filled, and stopping (Esc) leaves the old answer and its tracking untouched.
 save_json(prompts_path, prompts)
 
 
 QUIT = "quit"
 
 
-def annotate_shot(sid, a, b):
+def annotate_shot(sid, a, b, previous=None):
     """
-    Show the click window for frames [a, b).
+    Show the click window for frames [a, b), pre-filled with `previous` clicks (when redoing a shot).
     Returns a prompt dict, None if the shot was skipped (Enter with no points),
     or QUIT if the window was closed / Esc was pressed without confirming.
     """
-    sel = {"idx": a, "pts": {}, "confirmed": False}
+    pts = {c["frame"]: (list(c["points"]), list(c["labels"])) for c in (previous or {}).get("clicks", [])}
+    sel = {"idx": min(pts) if pts else a, "pts": pts, "confirmed": False}
+
+    def marked_frames():
+        return sorted(f for f, (p_, _) in sel["pts"].items() if p_)
     fig, ax = plt.subplots(figsize=(10, 6))
 
     def cur_pts():
@@ -282,13 +290,14 @@ def annotate_shot(sid, a, b):
         points, labels = cur_pts()
         for (x, y), lab in zip(points, labels):
             ax.scatter(x, y, c="lime" if lab else "red", marker="*", s=200, edgecolors="white")
-        n_marked = sum(1 for pts, _ in sel["pts"].values() if pts)
+        marked = marked_frames()
         ax.set_title(
-            f"Shot {sid}/{len(shot_ranges) - 1}   frame {sel['idx'] - a}/{b - a - 1}   "
-            f"t={offset + sel['idx'] / args.fps:.1f}s   "
-            f"({len(points)} pts here, {n_marked} frames marked in this shot)\n"
-            "Left: Jerry  Right: background/Tom  <-/->: browse  Backspace: clear  "
-            "Enter: done (no points = skip shot)"
+            f"Shot {sid}/{len(shot_ranges) - 1}{' (redo)' if previous is not None or sid in redo else ''}   "
+            f"frame {sel['idx'] - a}/{b - a - 1}   t={offset + sel['idx'] / args.fps:.1f}s   "
+            f"({len(points)} pts here; marked frames: {[f - a for f in marked] or 'none'})\n"
+            "Left: Jerry  Right: bg/Tom  <-/->: browse  [ / ]: prev/next marked frame  "
+            "Backspace: clear frame  Enter: done (no points = skip)",
+            fontsize=9,
         )
         fig.canvas.draw_idle()
 
@@ -309,6 +318,13 @@ def annotate_shot(sid, a, b):
         if step is not None:
             sel["idx"] = min(max(sel["idx"] + step, a), b - 1)
             redraw()
+        elif e.key in ("[", "]"):
+            marked = marked_frames()
+            target = ([f for f in marked if f < sel["idx"]][-1:] if e.key == "[" else
+                      [f for f in marked if f > sel["idx"]][:1])
+            if target:
+                sel["idx"] = target[0]
+                redraw()
         elif e.key in ("backspace", "delete"):
             sel["pts"][sel["idx"]] = ([], [])
             redraw()
@@ -331,7 +347,7 @@ def annotate_shot(sid, a, b):
     return {"clicks": clicks} if clicks else None
 
 
-todo = [sid for sid in sorted(selected) if str(sid) not in prompts]
+todo = [sid for sid in sorted(selected) if str(sid) not in prompts or sid in redo]
 if redo and not args.shots:
     # --redo / --redo-skipped on their own: ask only about those shots; other unanswered shots wait
     waiting = [sid for sid in todo if sid not in redo]
@@ -349,13 +365,19 @@ else:
           "Use --redo-skipped or --redo <shot ids> to annotate again.")
 for sid in [] if args.no_annotate else todo:
     a, b = shot_ranges[sid]
-    result = annotate_shot(sid, a, b)
+    previous = prompts.get(str(sid))
+    result = annotate_shot(sid, a, b, previous)
     if result == QUIT:
-        left = len(todo) - todo.index(sid)
+        remaining = todo[todo.index(sid):]
+        left_redo = [x for x in remaining if x in redo]
+        hint = (f"To continue the redo, run with --redo {' '.join(map(str, left_redo))}"
+                if left_redo else "Run the same command again to annotate the remaining shots")
         raise SystemExit(
-            f"Stopped at shot {sid}; clicks so far are saved in {prompts_path}.\n"
-            f"Run the same command again to annotate the remaining {left} shots, "
-            "or add --no-annotate to track only what is annotated.")
+            f"Stopped at shot {sid}; answers confirmed so far are saved in {prompts_path} "
+            f"(shot {sid} keeps its previous answer).\n"
+            f"{hint}, or add --no-annotate to track only what is annotated.")
+    if result != previous:  # changed answer -> its old tracking result is invalid
+        (masks_dir / f"shot_{sid:03d}.npz").unlink(missing_ok=True)
     prompts[str(sid)] = result
     save_json(prompts_path, prompts)
     status = ("skipped" if result is None else

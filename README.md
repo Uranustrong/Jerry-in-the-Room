@@ -85,7 +85,9 @@ reuses clicks from another output folder of the same video.
   `outputs/full/shots/shot_XXX.mp4` + `.csv`); the full video is left as it is.
   `--shots 3 --redo 3` re-clicks one shot and shows its new result.
 - `--redo 3 7`: re-click and re-track specific shots (only these shots are asked; other unanswered
-  shots wait for a run without `--redo`)
+  shots wait for a run without `--redo`). The window opens with the shot's existing marks drawn
+  (`[` / `]` jump between marked frames); add to them, clear a frame with Backspace, or press Enter to
+  keep them. A shot is re-tracked only if its marks changed, and Esc keeps the old answer.
 - `--redo-skipped`: re-click every shot currently marked as skip
 - `--no-annotate`: open no click windows; track and render only what is annotated so far
 
