@@ -65,7 +65,9 @@ PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py
 ```
 
 `track_full.py` splits the video into shots with ffmpeg scene detection and opens the click window once
-per shot. Click Jerry, or press Enter with no points to skip a shot he isn't in. After all shots are
+per shot. Click Jerry, or press Enter with no points to skip a shot he isn't in. You can mark several
+frames of the same shot (browse with ← / →); clicks on every marked frame are kept and all are given to
+SAM2, which helps when Jerry changes shape or gets partly hidden. After all shots are
 annotated, SAM2 tracks each shot separately; long shots are processed in chunks of `--max-chunk` frames
 so memory stays bounded. Outputs in `outputs/full/`:
 

@@ -7,8 +7,8 @@ target at scene cuts, so the video is split at cuts and each shot is tracked on 
 Pipeline (each stage is cached in --out, so re-running resumes where it stopped):
   1. Extract frames      ffmpeg, downsampled to --fps            -> frames/
   2. Detect shots        ffmpeg scene detection on those frames  -> shots.json
-  3. Annotate            one click window per shot; click Jerry,
-                         or press Enter with no points to skip   -> prompts.json
+  3. Annotate            one click window per shot; click Jerry on one or
+                         more frames, or Enter with no points to skip -> prompts.json
   4. Track               SAM2 per shot; long shots are processed in
                          chunks of --max-chunk frames, each chunk
                          seeded with the mask from the previous one -> masks/shot_XXX.npz
@@ -37,7 +37,8 @@ Controls in the click window:
   Left click         : mark Jerry
   Right click        : mark background / Tom
   Backspace          : clear points on the current frame
-  Enter              : confirm (no points anywhere in the shot = Jerry not in this shot, skip)
+  Enter              : confirm; clicks on *every* frame of the shot are kept and all are used
+                       (no points anywhere in the shot = Jerry not in this shot, skip)
   Esc / close window : stop annotating; progress so far is saved, the current shot is asked next time
 """
 import argparse
@@ -102,11 +103,19 @@ def parse_time(s):
     return sum(float(v) * 60 ** i for i, v in enumerate(reversed(s.split(":")))) if s else 0.0
 
 
+def clicks_of(pr):
+    """Clicks of a saved shot answer as [{"frame", "points", "labels"}, ...] (also reads the old one-frame format)."""
+    if "clicks" in pr:
+        return pr["clicks"]
+    return [{"frame": pr["frame"], "points": pr["points"], "labels": pr["labels"]}]
+
+
 def load_click_records(folder):
     """
     Read the clicks saved in an output folder and convert them to time-based records
     (seconds in the original video), so they can be matched to shots under any settings.
-    Each record: {"t0", "t1"} = shot time range, plus {"t", "points", "labels"} if clicked (else a skip).
+    Each record: {"t0", "t1"} = shot time range, plus {"t", "points", "labels"} for one clicked frame
+    (a shot clicked on several frames gives several records); a record without "t" is a skipped shot.
     """
     folder = Path(folder)
     old_meta = load_json(folder / "meta.json", None)
@@ -121,10 +130,13 @@ def load_click_records(folder):
     records = []
     for sid, pr in old_prompts.items():
         a, b = old_shots["shots"][int(sid)]
-        rec = {"t0": off + a / f, "t1": off + b / f}
-        if pr:
-            rec.update(t=off + pr["frame"] / f, points=pr["points"], labels=pr["labels"])
-        records.append(rec)
+        t0, t1 = off + a / f, off + b / f
+        if not pr:
+            records.append({"t0": t0, "t1": t1})
+            continue
+        for c in clicks_of(pr):
+            records.append({"t0": t0, "t1": t1, "t": off + c["frame"] / f,
+                            "points": c["points"], "labels": c["labels"]})
     return records
 
 
@@ -186,27 +198,39 @@ shot_ranges = shots["shots"]
 print(f"{len(shot_ranges)} shots")
 
 # ---------- 3. Annotate (one click window per shot) ----------
-prompts = load_json(prompts_path, {})  # shot id (str) -> {"frame": global idx, "points": [...], "labels": [...]} or None (skip)
+# shot id (str) -> {"clicks": [{"frame": global idx, "points": [[x, y], ...], "labels": [1/0, ...]}, ...]}
+#                  or None (skipped: Jerry not in this shot)
+prompts = load_json(prompts_path, {})
+prompts = {k: (v and {"clicks": clicks_of(v)}) for k, v in prompts.items()}
 offset = parse_time(args.start)  # frame gi is at time offset + gi / fps in the original video
 
 # Fill shots that have no answer yet from the saved click records (matched by time).
 # Cut positions shift by a frame or so between settings, so a click is matched by its *shot*:
 # it goes to the new shot that overlaps its old shot the most, and is moved inside that overlap.
 shot_times = [(offset + a / args.fps, offset + b / args.fps) for a, b in shot_ranges]
-n_click = n_skip = 0
+answered = set(prompts)
+filled = set()
 for r in click_records:
     if "t" not in r:
         continue
     overlaps = [min(T1, r["t1"]) - max(T0, r["t0"]) for T0, T1 in shot_times]
     sid = int(np.argmax(overlaps)) if overlaps else 0
-    if not overlaps or overlaps[sid] <= 0 or str(sid) in prompts:
+    if not overlaps or overlaps[sid] <= 0 or str(sid) in answered:
         continue
     a, b = shot_ranges[sid]
     lo = max(a, int(np.ceil((max(shot_times[sid][0], r["t0"]) - offset) * args.fps)))
     hi = min(b - 1, int(np.floor((min(shot_times[sid][1], r["t1"]) - offset) * args.fps - 1e-6)))
     gi = min(max(round((r["t"] - offset) * args.fps), lo), max(lo, hi))
-    prompts[str(sid)] = {"frame": gi, "points": r["points"], "labels": r["labels"]}
-    n_click += 1
+    clicks = prompts.setdefault(str(sid), {"clicks": []})["clicks"]
+    same = next((c for c in clicks if c["frame"] == gi), None)
+    if same is None:
+        clicks.append({"frame": gi, "points": list(r["points"]), "labels": list(r["labels"])})
+    else:  # two old clicked frames landed on the same new frame: merge, dropping exact duplicates
+        for pt, lab in zip(r["points"], r["labels"]):
+            if pt not in same["points"]:
+                same["points"].append(pt); same["labels"].append(lab)
+    filled.add(sid)
+n_click, n_skip = len(filled), 0
 # A shot inherits "skip" only if it lies entirely inside a previously skipped shot (one frame of slack)
 eps = 1.0 / args.fps
 for sid, (T0, T1) in enumerate(shot_times):
@@ -235,7 +259,7 @@ def annotate_shot(sid, a, b):
     Returns a prompt dict, None if the shot was skipped (Enter with no points),
     or QUIT if the window was closed / Esc was pressed without confirming.
     """
-    sel = {"idx": a, "pts": {}, "last": None, "confirmed": False}
+    sel = {"idx": a, "pts": {}, "confirmed": False}
     fig, ax = plt.subplots(figsize=(10, 6))
 
     def cur_pts():
@@ -247,9 +271,11 @@ def annotate_shot(sid, a, b):
         points, labels = cur_pts()
         for (x, y), lab in zip(points, labels):
             ax.scatter(x, y, c="lime" if lab else "red", marker="*", s=200, edgecolors="white")
+        n_marked = sum(1 for pts, _ in sel["pts"].values() if pts)
         ax.set_title(
             f"Shot {sid}/{len(shot_ranges) - 1}   frame {sel['idx'] - a}/{b - a - 1}   "
-            f"t={sel['idx'] / args.fps:.1f}s   ({len(points)} pts)\n"
+            f"t={offset + sel['idx'] / args.fps:.1f}s   "
+            f"({len(points)} pts here, {n_marked} frames marked in this shot)\n"
             "Left: Jerry  Right: background/Tom  <-/->: browse  Backspace: clear  "
             "Enter: done (no points = skip shot)"
         )
@@ -260,9 +286,11 @@ def annotate_shot(sid, a, b):
         if e.inaxes != ax or e.button not in (1, 3) or tb_mode:
             return
         points, labels = cur_pts()
-        points.append([float(e.xdata), float(e.ydata)])
-        labels.append(1 if e.button == 1 else 0)
-        sel["last"] = sel["idx"]
+        pt, lab = [float(e.xdata), float(e.ydata)], 1 if e.button == 1 else 0
+        if any(abs(x - pt[0]) < 1 and abs(y - pt[1]) < 1 for x, y in points):
+            return  # the same spot clicked twice (e.g. a double click) adds nothing
+        points.append(pt)
+        labels.append(lab)
         redraw()
 
     def on_key(e):
@@ -286,12 +314,10 @@ def annotate_shot(sid, a, b):
     if not sel["confirmed"]:
         return QUIT
 
-    # Prefer the frame shown when Enter was pressed; fall back to the last frame clicked on
-    idx = sel["idx"] if cur_pts()[0] else sel["last"]
-    if idx is None or not sel["pts"][idx][0]:
-        return None
-    points, labels = sel["pts"][idx]
-    return {"frame": idx, "points": points, "labels": labels}
+    # Keep the clicks of every frame that has points
+    clicks = [{"frame": f, "points": pts, "labels": labs}
+              for f, (pts, labs) in sorted(sel["pts"].items()) if pts]
+    return {"clicks": clicks} if clicks else None
 
 
 todo = [sid for sid in range(len(shot_ranges)) if str(sid) not in prompts]
@@ -299,6 +325,10 @@ if todo and args.no_annotate:
     print(f"--no-annotate: {len(todo)} shots without clicks are left untracked")
 elif todo:
     print(f"Annotating {len(todo)} shots (progress is saved after each shot; Esc to stop)")
+else:
+    n_skipped = sum(1 for pr in prompts.values() if pr is None)
+    print(f"All shots already annotated ({len(prompts) - n_skipped} clicked, {n_skipped} skipped). "
+          "Use --redo-skipped or --redo <shot ids> to annotate again.")
 for sid in [] if args.no_annotate else todo:
     a, b = shot_ranges[sid]
     result = annotate_shot(sid, a, b)
@@ -310,7 +340,8 @@ for sid in [] if args.no_annotate else todo:
             "or add --no-annotate to track only what is annotated.")
     prompts[str(sid)] = result
     save_json(prompts_path, prompts)
-    status = "skipped" if prompts[str(sid)] is None else f"prompt on frame {prompts[str(sid)]['frame']}"
+    status = ("skipped" if result is None else
+              f"clicks on {len(result['clicks'])} frame(s): {[c['frame'] for c in result['clicks']]}")
     print(f"  shot {sid}: frames {a}-{b - 1}, {status}")
 
 # ---------- 4. Track each shot with SAM2 ----------
@@ -330,10 +361,12 @@ if to_track:
     print(f"Tracking {len(to_track)} shots ({total} frames) on {device}")
 
 
-def run_chunk(c0, c1, seed_frame, seed, reverse_only=False):
+def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
     """
-    Run SAM2 on global frames [c0, c1). `seed` is either ("points", points, labels)
-    or ("mask", bool array), applied at global frame `seed_frame`.
+    Run SAM2 on global frames [c0, c1).
+    clicks: [{"frame", "points", "labels"}] inside the chunk (global frame ids).
+    seed_mask: mask carried over from the neighbouring chunk, placed on the chunk's first frame
+    (or last frame with seed_at_end=True, which then propagates backwards only).
     Returns {global frame idx: bool mask}.
     """
     with tempfile.TemporaryDirectory() as tmp:
@@ -342,16 +375,16 @@ def run_chunk(c0, c1, seed_frame, seed, reverse_only=False):
             os.symlink((frames_dir / frame_names[gi]).resolve(), os.path.join(tmp, f"{j:05d}.jpg"))
         with torch.inference_mode():
             state = predictor.init_state(video_path=tmp, offload_video_to_cpu=True)
-            local = seed_frame - c0
-            if seed[0] == "points":
+            for c in clicks:
                 predictor.add_new_points_or_box(
-                    state, frame_idx=local, obj_id=1,
-                    points=np.array(seed[1], dtype=np.float32), labels=np.array(seed[2], dtype=np.int32))
-            else:
-                predictor.add_new_mask(state, frame_idx=local, obj_id=1, mask=seed[1])
+                    state, frame_idx=c["frame"] - c0, obj_id=1,
+                    points=np.array(c["points"], dtype=np.float32), labels=np.array(c["labels"], dtype=np.int32))
+            if seed_mask is not None:
+                predictor.add_new_mask(state, frame_idx=(c1 - c0 - 1) if seed_at_end else 0, obj_id=1,
+                                       mask=seed_mask)
             result = {}
-            directions = (True,) if reverse_only else (False, True)
-            for reverse in directions:
+            # Forward from the earliest prompted frame, then backward from it
+            for reverse in ((True,) if seed_at_end else (False, True)):
                 for fidx, _, logits in predictor.propagate_in_video(state, reverse=reverse):
                     result[c0 + fidx] = (logits[0] > 0).cpu().numpy().squeeze()
             del state
@@ -360,26 +393,46 @@ def run_chunk(c0, c1, seed_frame, seed, reverse_only=False):
     return result
 
 
+def track_shot(a, b, clicks):
+    """Track one shot [a, b) using clicks on any number of its frames. Returns {global frame: mask}."""
+    M = args.max_chunk
+    by_frame = {c["frame"]: c for c in clicks}
+    click_frames = sorted(by_frame)
+    masks = {}
+    # Forward, from the first clicked frame to the end of the shot. Each chunk gets the clicks that fall
+    # inside it, plus the mask from the previous chunk's last frame (chunks overlap by one frame).
+    s = click_frames[0]
+    while True:
+        e = min(b, s + M)
+        inside = [by_frame[f] for f in click_frames if s <= f < e]
+        seed = masks.get(s) if s not in by_frame else None
+        if seed is not None and not seed.any():
+            seed = None
+        if not inside and seed is None:
+            # Jerry was lost and nothing in this chunk says where he is: resume around the next click
+            later = [f for f in click_frames if f >= e]
+            if not later:
+                break
+            s = max(e - 1, later[0] - M // 2)
+            continue
+        masks.update(run_chunk(s, e, inside, seed))
+        if e >= b:
+            break
+        s = e - 1
+    # Backward, from the first clicked frame to the start of the shot (no clicks before it)
+    lo = click_frames[0]
+    while lo > a and masks.get(lo) is not None and masks[lo].any():
+        n0 = max(a, lo + 1 - M)
+        masks.update(run_chunk(n0, lo + 1, seed_mask=masks[lo], seed_at_end=True))
+        lo = n0
+    return masks
+
+
 for n_done, sid in enumerate(to_track, 1):
     a, b = shot_ranges[sid]
-    pr = prompts[str(sid)]
-    print(f"[{n_done}/{len(to_track)}] shot {sid}: frames {a}-{b - 1}")
-    masks = {}
-    # Chunk containing the click, centred on it where possible
-    c0 = max(a, min(pr["frame"] - args.max_chunk // 2, b - args.max_chunk))
-    c1 = min(b, c0 + args.max_chunk)
-    masks.update(run_chunk(c0, c1, pr["frame"], ("points", pr["points"], pr["labels"])))
-    # Extend forward: each new chunk starts on the previous chunk's last frame, seeded with its mask
-    lo, hi = c0, c1
-    while hi < b and masks[hi - 1].any():
-        n0, n1 = hi - 1, min(b, hi - 1 + args.max_chunk)
-        masks.update(run_chunk(n0, n1, n0, ("mask", masks[n0])))
-        hi = n1
-    # Extend backward the same way, propagating in reverse from the chunk's last frame
-    while lo > a and masks[lo].any():
-        n1, n0 = lo + 1, max(a, lo + 1 - args.max_chunk)
-        masks.update(run_chunk(n0, n1, lo, ("mask", masks[lo]), reverse_only=True))
-        lo = n0
+    clicks = prompts[str(sid)]["clicks"]
+    print(f"[{n_done}/{len(to_track)}] shot {sid}: frames {a}-{b - 1}, clicks on {len(clicks)} frame(s)")
+    masks = track_shot(a, b, clicks)
     # Frames not reached (Jerry lost before a chunk boundary) stay empty
     arr = np.zeros((b - a, h, w), dtype=bool)
     for gi, m in masks.items():
