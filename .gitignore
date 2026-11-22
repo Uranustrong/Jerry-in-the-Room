@@ -1,0 +1,21 @@
+# Large / generated data
+data/
+outputs/
+*.mp4
+*.pt
+
+# LaTeX build output
+build/
+
+# Personal editor settings (contain machine-specific paths)
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# Scratch files
+output.txt

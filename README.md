@@ -1,0 +1,66 @@
+# Jerry in the Room
+
+Robotics final project. This repo currently contains the **Jerry tracking** part:
+segmenting and tracking Jerry in a Tom and Jerry clip with [SAM 2](https://github.com/facebookresearch/sam2).
+
+## Layout
+
+```
+.
+├── proposal.tex              # project proposal (build with latexmk -xelatex)
+├── tracking/
+│   ├── track_jerry.py        # interactive SAM2 video tracking of Jerry
+│   └── check_sam2.py         # sanity check that SAM2 + checkpoint load
+├── sam2/                     # git submodule: facebookresearch/sam2 (pinned commit)
+├── data/                     # not tracked: put tomAndJerry.mp4 here
+└── outputs/                  # not tracked: tracking results
+```
+
+## Setup
+
+```bash
+# 1. Clone with the SAM2 submodule
+git clone --recursive https://github.com/Uranustrong/Jerry-in-the-Room.git
+cd Jerry-in-the-Room
+# (already cloned without --recursive?  git submodule update --init)
+
+# 2. Environment
+conda create -n roboticsFinal python=3.11 -y
+conda activate roboticsFinal
+pip install torch torchvision          # see pytorch.org for your platform
+pip install -e sam2
+pip install opencv-python matplotlib
+
+# 3. SAM2 checkpoints (~1.5 GB, not tracked)
+cd sam2/checkpoints && ./download_ckpts.sh && cd ../..
+
+# 4. Video (not tracked): copy tomAndJerry.mp4 into data/
+mkdir -p data && cp /path/to/tomAndJerry.mp4 data/
+
+# 5. Check the install
+python tracking/check_sam2.py
+```
+
+`ffmpeg` must be on your `PATH` (`brew install ffmpeg` on macOS).
+
+## Tracking Jerry
+
+```bash
+PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_jerry.py --start 00:00:30 --duration 10 --fps 8
+```
+
+1. A window opens on the clip. Browse with ← / → (↓ / ↑ jumps 10 frames) to a frame where Jerry is clearly visible.
+2. Left-click on Jerry, right-click on background/Tom to exclude it, Backspace to clear, Enter to confirm.
+3. Check the mask preview, close it, and SAM2 tracks Jerry through the clip.
+
+Outputs in `outputs/jerry_out/`:
+
+- `jerry_tracked.mp4`: clip with Jerry's mask and bounding box (H.264)
+- `jerry_bbox.csv`: per-frame `frame, visible, x1, y1, x2, y2, cx, cy`
+
+Notes:
+
+- SAM2 loads every frame into memory; keep clips ≤ 20 s and use `--fps` to subsample.
+- Tracking can lose Jerry at scene cuts; run one shot at a time.
+- On Apple Silicon (MPS), the tiny model runs at roughly 1.3–1.5 s per frame.
+- Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.

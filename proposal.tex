@@ -1,0 +1,198 @@
+% !TEX program = xelatex
+\documentclass[a4paper,11pt]{article}
+
+\usepackage[a4paper,margin=2.2cm,headheight=14pt]{geometry}
+\usepackage{xeCJK}
+\setCJKmainfont{Heiti TC}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=false]{hyperref}
+
+%-------------------------------%
+% Metadata — TODO: Fill the information
+%-------------------------------%
+\newcommand{\hwname}{Final Project Proposal Report}
+\newcommand{\team}{Team 9 --- \emph{Jerry in the Room}}
+\newcommand{\members}{宋和峻 (B12902066), 林靖昀 (B12902116), Artur Merkel (R14944070), 黃睿加 (R14922193)}
+
+%-------------------------------%
+% Header / footer
+%-------------------------------%
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[R]{\hwname}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+%-------------------------------%
+% Section style
+%-------------------------------%
+\titleformat{\section}{\normalfont\LARGE\bfseries}{}{0pt}{}
+\titlespacing*{\section}{0pt}{1.5ex plus .5ex}{1.5ex}
+\titleformat{\subsection}{\normalfont\Large\bfseries}{}{0pt}{}
+
+%-------------------------------%
+% Question box
+% usage: \begin{question}{Q1} ... \end{question}
+%    or: \begin{question}{Q1}[3 pts.] ... \end{question}
+%-------------------------------%
+\DeclareTColorBox{question}{m o}{%
+    enhanced, breakable,
+    colback=gray!8, colframe=gray!65,
+    coltitle=white, fonttitle=\bfseries,
+    boxrule=0.6pt, arc=2pt,
+    left=6pt, right=6pt, top=4pt, bottom=4pt,
+    before skip=10pt, after skip=4pt,
+    title={#1\IfValueT{#2}{\hfill(#2)}}
+}
+
+%-------------------------------%
+% Answer area: fills the rest of the page, grows onto next page if needed
+% usage: \begin{answer} ... \end{answer}
+%-------------------------------%
+\newtcolorbox{answer}{%
+    enhanced, breakable,
+    colback=white, colframe=gray!45,
+    boxrule=0.5pt, arc=2pt,
+    left=6pt, right=6pt, top=6pt, bottom=6pt,
+    before skip=4pt, after skip=0pt
+}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.4em}
+\setlist{itemsep=0.2em, topsep=0.3em}
+
+\begin{document}
+
+%-------------------------------%
+% Title block
+%-------------------------------%
+\thispagestyle{fancy}
+\begin{center}
+    {\LARGE\bfseries \hwname}\\[0.6ex]
+    {\small \today}
+\end{center}
+\vspace{0.5ex}
+\noindent
+\begin{tabular}{@{}l p{0.8\linewidth}@{}}
+    \textbf{Team:}    & \team    \\
+    \textbf{Members:} & \members \\
+\end{tabular}
+\par\noindent\rule{\linewidth}{0.4pt}
+
+%-------------------------------%
+\begin{question}{Q1 \ --- \ Project Overview}
+    Briefly introduce what you plan to do in this project.
+\end{question}
+\begin{answer}
+    \textbf{Motivation.} 4D cinemas add physical effects such as motion seats, but the
+    hardware is expensive and every effect is authored by hand. We want to generate such
+    effects \emph{automatically} from the video itself. \emph{Tom and Jerry} is an ideal
+    source: there is almost no dialogue, the story is told entirely through exaggerated
+    motion, and it is fun to watch.
+
+    \textbf{Goal.} A Tom \& Jerry clip plays on a screen while an AgileX \textbf{Scout Mini}
+    performs Jerry's motion on a $\sim$3$\times$2\,m stage in front of it: when Jerry
+    runs the robot dashes across the stage, when he gets hit it recoils and spins, and
+    when he sneaks it moves slowly.
+
+    \textbf{Pipeline.}
+    \begin{itemize}
+        \item \textbf{Offline (Python):} detect and track Jerry in every frame
+        (SAM\,2 + OpenCV), lift his image motion to a path on the floor, detect events
+        (hits, crashes, jumps) from his motion, and retarget the path
+        to the stage while keeping its timing. The output is a \texttt{plan.json} of
+        timed waypoints $(t, x, y, \psi)$ plus event-triggered motion primitives.
+        \item \textbf{Online (ROS\,2):} a stationary laptop plays the video (the master
+        clock) and localizes the robot with depth cameras; a laptop on the Scout runs an
+        executor that reads the plan, clock and pose over WiFi and sends
+        \texttt{/cmd\_vel} over CAN, compensating for display and actuation delay.
+    \end{itemize}
+    \textbf{Expected outcome.} A live, synchronized ``robot actor'' demo plus a reusable
+    pipeline that turns any Tom \& Jerry clip into a robot motion plan without manual authoring.
+
+\end{answer}
+
+%-------------------------------%
+\begin{question}{Q2 \ --- \ Feedback Received}
+    What suggestions did you receive today?
+\end{question}
+\begin{answer}
+    Time for discussion after our presentation was short, so we received few explicit
+    suggestions. The main question from the instructor and TAs was:
+
+    \emph{``How exactly will you convert the cartoon into robot motion?''}
+
+    We explained that the conversion is done in stages using trained models: first
+    track Jerry in each frame with a trained detector, then take the environment (depth,
+    scene layout) into account to recover his movement in the scene, and finally turn
+    this movement and the detected events into a robot plan. The question showed us
+    that this conversion is the core of the project and was not yet described concretely
+    enough, so we refined it on our own (Q3).
+
+\end{answer}
+
+%-------------------------------%
+\begin{question}{Q3 \ --- \ Planned Improvements}
+    How do you plan to improve your work?
+\end{question}
+\begin{answer}
+    To answer the conversion question concretely, we split the pipeline into four tasks,
+    each with a clear output that can be tested on its own:
+    \begin{enumerate}
+        \item \textbf{Task 1 -- Track Jerry (2D).} Instead of hand-labeling hundreds of
+        frames, we use the video segmentation model SAM\,2: one click on Jerry per shot is
+        propagated through the whole shot. Its masks also give Jerry's outline and foot
+        point for Task 2. If time permits, these masks serve as pseudo-labels to fine-tune
+        a YOLO detector that can process new clips without any clicks.
+        \emph{Output:} Jerry's mask and bounding box in each frame.
+        \item \textbf{Task 2 -- Jerry in 3D.} Use monocular depth estimation and the
+        foot point of the box to place Jerry on the ground plane; detect shot cuts and
+        reset/re-anchor the path at each cut.
+        \emph{Output:} Jerry's movement in the 3D scene, projected to a floor path.
+        \item \textbf{Task 3 -- Translate to a robot plan.} Retarget the floor path to the
+        stage under the Scout's velocity/acceleration limits, detect events purely from
+        Jerry's motion (e.g.\ sudden stops, direction reversals, fast jumps), and map them
+        to a small library of motion primitives (dash, recoil, spin, jitter, creep).
+        \emph{Output:} \texttt{plan.json}.
+        \item \textbf{Task 4 -- Test robot planning.} In parallel, verify the lab setup,
+        calibrate the depth camera to localize the robot on stage, and test each motion
+        primitive on a hand-made \texttt{plan.json} so that Tasks 1--3 only need to produce
+        motions we know are feasible.
+    \end{enumerate}
+    Tasks 1--3 are owned by P1+P2 and Task 4 by P3+P4 during Phase 1 (11/16--12/06);
+    Phase 2 (12/07--12/14) is for integration, sync and evaluation; Phase 3
+    (12/15--12/21) for the final demo, paper and video.
+
+\end{answer}
+
+%-------------------------------%
+\begin{question}{Q4 \ --- \ Evaluation and Demonstration}
+    How will you evaluate or demonstrate your work?
+\end{question}
+\begin{answer}
+    We evaluate each stage separately and then the full system:
+    \begin{itemize}
+        \item \textbf{Tracking:} IoU and success rate of Jerry's box on a set of
+        hand-labeled frames; lost-track rate over whole clips.
+        \item \textbf{Event detection:} precision, recall and timing error of detected
+        hits, crashes and jumps against manually annotated timestamps.
+        \item \textbf{Synchronization:} offset between events in the video and the onset
+        of the corresponding robot motion, measured with and without delay compensation.
+        \item \textbf{Audience study:} viewers watch the same clip with and without the
+        robot (order counterbalanced) and rate their enjoyment and immersion; after the
+        robot version, they also rate how well the robot matched Jerry.
+    \end{itemize}
+    \textbf{Demonstration.} At the final presentation a clip plays on a screen and the
+    Scout Mini performs live on a stage in front of it. We will also record a
+    side-by-side video (clip, robot, and overlaid tracked path) for the 1-minute
+    video and the paper.
+
+\end{answer}
+
+\end{document}
