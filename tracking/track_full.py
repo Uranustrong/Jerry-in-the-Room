@@ -405,6 +405,20 @@ if to_track:
     print(f"Tracking {len(to_track)} shots ({total} frames) on {device}")
 
 
+def link_or_copy(src, dst):
+    """
+    Make `src` available at `dst` as cheaply as possible. Symlinks need admin rights or
+    Developer Mode on Windows, so fall back to a hard link (same drive only), then to a copy.
+    """
+    try:
+        os.symlink(src, dst)
+    except OSError:
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
+
+
 def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
     """
     Run SAM2 on global frames [c0, c1).
@@ -416,7 +430,7 @@ def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
     with tempfile.TemporaryDirectory() as tmp:
         # SAM2 wants a folder of 00000.jpg, 00001.jpg, ...: link the chunk's frames into one
         for j, gi in enumerate(range(c0, c1)):
-            os.symlink((frames_dir / frame_names[gi]).resolve(), os.path.join(tmp, f"{j:05d}.jpg"))
+            link_or_copy((frames_dir / frame_names[gi]).resolve(), os.path.join(tmp, f"{j:05d}.jpg"))
         with torch.inference_mode():
             state = predictor.init_state(video_path=tmp, offload_video_to_cpu=True)
             for c in clicks:
