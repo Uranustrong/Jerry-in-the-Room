@@ -25,6 +25,8 @@ import argparse
 import csv
 import os
 import subprocess
+import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -47,6 +49,15 @@ p.add_argument("--model", default="tiny", choices=["tiny", "small", "base_plus",
 p.add_argument("--out", default=str(ROOT / "outputs" / "jerry_out"))
 p.add_argument("--ckpt-dir", default=str(ROOT / "sam2" / "checkpoints"), help="directory with SAM2 .pt checkpoints")
 args = p.parse_args()
+
+start_time = datetime.now()
+print(f"Start: {start_time:%H:%M:%S}")
+
+
+def fmt_duration(seconds):
+    m, s = divmod(round(seconds), 60)
+    return f"{m}m {s:02d}s"
+
 
 # Free the arrow keys and backspace from matplotlib's default navigation shortcuts
 for k in ("keymap.back", "keymap.forward"):
@@ -169,6 +180,7 @@ with torch.inference_mode():
 
     # ---------- 4. Propagate forward, then backward to cover frames before the prompt ----------
     masks = {}
+    track_start = time.time()
     for reverse in (False, True):
         if reverse and prompt_idx == 0:
             break
@@ -176,6 +188,7 @@ with torch.inference_mode():
             masks[fidx] = (logits[0] > 0).cpu().numpy().squeeze()
             print(f"\rPropagating frame {fidx}", end="")
     print()
+    track_seconds = time.time() - track_start
 
 # ---------- 5. Write the overlay video and bounding boxes ----------
 h, w = img.shape[:2]
@@ -209,3 +222,10 @@ subprocess.run(
 )
 os.remove(tmp_path)
 print(f"Done! Output: {args.out}/jerry_tracked.mp4, {args.out}/jerry_bbox.csv")
+
+end_time = datetime.now()
+print(f"Start: {start_time:%H:%M:%S}")
+print(f"End:   {end_time:%H:%M:%S}")
+print(f"Total: {fmt_duration((end_time - start_time).total_seconds())} "
+      f"(SAM2 tracking: {fmt_duration(track_seconds)} for {n_frames} frames, "
+      f"{track_seconds / n_frames:.1f} s/frame)")
