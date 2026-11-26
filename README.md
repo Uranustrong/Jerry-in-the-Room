@@ -100,3 +100,30 @@ Notes:
 - Tracking can lose Jerry at scene cuts; run one shot at a time.
 - On Apple Silicon (MPS), the tiny model runs at roughly 1.3–1.5 s per frame.
 - Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.
+
+## Task 2: Jerry's movement on the stage
+
+These scripts only read the tracking output (`outputs/full/`) and never change it. Each turns Jerry's movement
+into a path on a 3 m wide x 2 m deep stage; a simulated Scout Mini (skid steer: drives forwards/backwards and turns in
+place; 1 m/s, 1 m/s², 2 rad/s by default) drives every path, and all variants are scored the same way.
+Masks that look like Tom or an object instead of Jerry (wrong colour, sudden jumps) are ignored by v2–v5.
+
+| Script | Idea |
+|---|---|
+| `floor_path.py` | original reconstruction in "Jerry sizes" (no stage, no robot) |
+| `floor_path_v1_rdp.py` | `floor_path.py` placed on the stage shot by shot (baseline) |
+| `floor_path_v2_kalman.py` | Kalman smoother instead of simplification, placed shot by shot |
+| `floor_path_v3_motion.py` | copies Jerry's velocity instead of his position (no jumps at cuts), drifts back to the centre when idle |
+| `floor_path_v4_keyframes.py` | key poses at Jerry's starts/stops/turns, one smooth curve through them (calmest) |
+| `floor_path_v5_washout.py` | motion copy with a washout filter as used by motion simulators (best match in our tests) |
+
+```bash
+python tracking/compare_floor_paths.py --start 340 --end 400   # all variants on one minute of the clip
+python tracking/floor_path_v5_washout.py --start 340 --end 400 # a single variant, with its own video
+```
+
+Outputs go to `outputs/full/floor_variants/`: `comparison_world.md` (score table), `comparison_world.mp4`
+(clip next to every variant's simulated robot) and per variant `path_world.csv` (reference and robot pose per
+frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json` and `floor_world.mp4`.
+`--mode screen` ignores camera motion; `--v-max`, `--a-max`, `--stage-width`, `--stage-depth` etc. change the robot and the stage;
+`--no-slip-filter` uses every mask. The first run computes features and caches them (a few minutes).
