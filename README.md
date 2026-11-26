@@ -1,19 +1,25 @@
 # Jerry in the Room
 
-Robotics final project. This repo currently contains the **Jerry tracking** part:
-segmenting and tracking Jerry in a Tom and Jerry clip with [SAM 2](https://github.com/facebookresearch/sam2).
+Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Jerry clip on a stage.
+- **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2).
+- **Task 2:** turn his movement into a path a Scout Mini can drive on the stage.
 
 ## Layout
 
 ```
 .
-├── proposal.tex              # project proposal (build with latexmk -xelatex)
+├── proposal.tex                  # project proposal (build with latexmk -xelatex)
 ├── tracking/
-│   ├── track_jerry.py        # interactive SAM2 video tracking of Jerry
-│   └── check_sam2.py         # sanity check that SAM2 + checkpoint load
-├── sam2/                     # git submodule: facebookresearch/sam2 (pinned commit)
-├── data/                     # not tracked: put tomAndJerry.mp4 here
-└── outputs/                  # not tracked: tracking results
+│   ├── track_jerry.py            # Task 1: SAM2 tracking of one short clip
+│   ├── track_full.py             # Task 1: SAM2 tracking of a whole video, shot by shot
+│   ├── check_sam2.py             # sanity check that SAM2 + checkpoint load
+│   ├── floor_path_center.py      # Task 2: robot path, back to the centre between scenes
+│   ├── floor_path_planned.py     # Task 2: robot path, planned starting points between scenes
+│   ├── compare_floor_paths.py    # Task 2: run both, score table + comparison video
+│   └── floor_common.py           # Task 2: shared code
+├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
+├── data/                         # not tracked: put tomAndJerry.mp4 here
+└── outputs/                      # not tracked: tracking results and robot paths
 ```
 
 ## Setup
@@ -100,3 +106,33 @@ Notes:
 - Tracking can lose Jerry at scene cuts; run one shot at a time.
 - On Apple Silicon (MPS), the tiny model runs at roughly 1.3–1.5 s per frame.
 - Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.
+
+## Task 2: Jerry's movement on the stage
+
+Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a path for a Scout Mini on a
+3 m wide x 2 m deep stage:
+1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
+   Masks that look like Tom or an object are ignored, and standing-still phases (talking, gesturing) are detected.
+2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
+   copies Jerry's movement: no lag, stands still when he does, depth changes only as slight diagonals.
+3. **Simulate and score:** a simulated Scout Mini (skid steer, 1 m/s, 1 m/s², 2 rad/s) drives the path, and the
+   result is scored on how well it matches Jerry and how calm and feasible it is.
+
+The two variants differ only in where each block starts:
+
+| Script | While Jerry is out of view |
+|---|---|
+| `floor_path_center.py` | the robot glides back to the centre of the stage |
+| `floor_path_planned.py` | the robot moves to where the next movement fits best (also while Jerry stands still, if needed) |
+
+```bash
+python tracking/compare_floor_paths.py --start 340 --end 400   # both variants on one minute of the clip
+python tracking/floor_path_planned.py --start 340 --end 400    # one variant, with its own video
+```
+
+Outputs in `outputs/full/floor_variants/`:
+- `comparison_world.md` and `.mp4`: score table and comparison video
+- per variant: `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json`, `floor_world.mp4`
+
+Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
+`--no-slip-filter`. The first run caches the features (a few minutes).
