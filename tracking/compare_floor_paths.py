@@ -32,6 +32,7 @@ TABLE_COLUMNS = [
     ("direction_agreement_pct", "same direction as Jerry %"),
     ("lateral_velocity_corr", "velocity correlation"),
     ("lag_s", "lag s"),
+    ("robot_speed_jerry_still_cms", "robot speed while Jerry still cm/s"),
     ("tracking_error_rms_cm", "robot error cm"),
     ("lateral_reversals_per_min", "reversals / min"),
     ("turning_in_place_pct", "turning in place %"),
@@ -50,7 +51,7 @@ def write_table(path, rows, args, n_slip, n_vis):
              "|---|" + "---|" * len(TABLE_COLUMNS)]
     for name, scores in rows:
         lines.append(f"| {name} | " + " | ".join(str(scores[k]) for k, _ in TABLE_COLUMNS) + " |")
-    lines += ["", "Higher is better for the first two columns, lower for the rest."]
+    lines += ["", "Higher is better for the first two columns, lower for the rest (except max speed)."]
     for k, text in fc.SCORE_HELP.items():
         lines.append(f"- `{k}`: {text}")
     path.write_text("\n".join(lines) + "\n")
@@ -90,7 +91,7 @@ def render_grid(path, inp, feat, meas, win, results, args, panel=320):
     scores = scores_panel(panel, [(m.NAME, r["scores"]) for m, r in results])
     for j, i in enumerate(win):
         canvas = np.zeros((height, width, 3), np.uint8)
-        frame = fc.clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]))
+        frame = fc.clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]), bool(meas["still"][i]))
         canvas[:clip_h, :clip_w] = cv2.resize(frame, (clip_w, clip_h))
         canvas[clip_h:, :clip_w] = legend
         for k, (m, r) in enumerate(results):

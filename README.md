@@ -107,6 +107,10 @@ These scripts only read the tracking output (`outputs/full/`) and never change i
 into a path on a 3 m wide x 2 m deep stage; a simulated Scout Mini (skid steer: drives forwards/backwards and turns in
 place; 1 m/s, 1 m/s², 2 rad/s by default) drives every path, and all variants are scored the same way.
 Masks that look like Tom or an object instead of Jerry (wrong colour, sudden jumps) are ignored by v2–v5.
+While Jerry stands (almost) still, e.g. talking or gesturing, v2–v5 keep the robot still: his sideways position
+comes from his lower body (steady while he waves his arms), standing phases are detected from his net
+displacement, and small speeds are removed with a soft deadband (`--still-stop`, `--still-start`, `--deadband`,
+`--anchor centroid` for the old behaviour).
 
 | Script | Idea |
 |---|---|

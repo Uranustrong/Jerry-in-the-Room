@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ROBOT_LENGTH = 0.61
 ROBOT_WIDTH = 0.58
 ROBOT_COLOR = (80, 220, 80)
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 # ---------- Command line ----------
@@ -57,6 +57,18 @@ def add_common_args(p):
     p.add_argument("--depth-scale", type=float, default=0.5, help="scale of depth changes (1 = as measured)")
     p.add_argument("--no-slip-filter", dest="slip_filter", action="store_false",
                    help="use every Task 1 mask, even those that look like Tom or an object instead of Jerry")
+    p.add_argument("--anchor", default="lower", choices=["lower", "centroid"],
+                   help="point used for Jerry's sideways position: centre of his lower body (steady while he "
+                        "gestures, default) or of the whole mask")
+    p.add_argument("--still-window", type=float, default=0.75,
+                   help="seconds over which Jerry's net displacement decides whether he is standing still")
+    p.add_argument("--still-stop", type=float, default=0.3,
+                   help="net displacement (Jerry sizes) below which he counts as standing still")
+    p.add_argument("--still-start", type=float, default=0.5,
+                   help="net displacement (Jerry sizes) above which he counts as moving again (hysteresis)")
+    p.add_argument("--still-min", type=float, default=0.5, help="shortest standing phase in seconds")
+    p.add_argument("--deadband", type=float, default=0.5,
+                   help="soft deadband on Jerry's speed in Jerry sizes per second (removes small wiggles)")
     p.add_argument("--trail", type=float, default=2.0, help="trail length in the video, in seconds")
     p.add_argument("--no-video", action="store_true", help="skip the side-by-side video")
 
@@ -105,7 +117,8 @@ def load_features(inp, mode):
     h, w = cv2.imread(str(inp / "frames" / frame_names[0])).shape[:2]
     fps = meta["fps"]
     nan = np.full(n, np.nan)
-    feat = {k: nan.copy() for k in ("u", "v", "size", "feet_y", "cam_x", "cam_y", "lab_l", "lab_a", "lab_b")}
+    feat = {k: nan.copy() for k in ("u", "u_low", "v", "size", "feet_y", "cam_x", "cam_y", "lab_l", "lab_a",
+                                    "lab_b")}
     feat["visible"] = np.zeros(n, dtype=bool)
     feat["tracked"] = np.zeros(n, dtype=bool)
     feat["edge"] = np.zeros(n, dtype=bool)
@@ -127,6 +140,10 @@ def load_features(inp, mode):
             if m.any():
                 ys, xs = np.nonzero(m)
                 feat["u"][i], feat["v"][i] = xs.mean(), ys.mean()
+                # Centre of the lower body (bottom 35% of the mask): barely moves when Jerry waves his arms,
+                # turns his head or talks while standing
+                cut = ys.min() + 0.65 * (ys.max() - ys.min())
+                feat["u_low"][i] = xs[ys >= cut].mean()
                 feat["size"][i] = np.sqrt(len(xs))
                 feat["feet_y"][i] = ys.max()
                 feat["edge"][i] = m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any()
@@ -241,6 +258,8 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
     out = {k: np.full(n, np.nan) for k in ("x_meas", "z_meas", "vx_ref", "vz_ref", "size_clean")}
     out["slip"] = detect_slips(feat) if getattr(args, "slip_filter", True) else np.zeros(n, dtype=bool)
     usable = feat["visible"] & ~out["slip"]
+    anchor = feat["u_low"] if getattr(args, "anchor", "lower") == "lower" else feat["u"]
+    cam_x = camera_deadband(feat)
     for sid, (a, b) in enumerate(feat["shots"]):
         vis = np.array([i for i in range(a, b) if usable[i]])
         if len(vis) < 2:
@@ -251,9 +270,9 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
         for run in runs(list(vis)):
             size[pos:pos + len(run)] = np.exp(gaussian_smooth(log_size[pos:pos + len(run)], smooth_s * fps))
             pos += len(run)
-        world_u = feat["u"][vis] + feat["cam_x"][vis]
+        world_u = anchor[vis] + cam_x[vis]
         x = np.empty(len(vis))
-        x[0] = (feat["u"][vis[0]] - w / 2) / size[0]
+        x[0] = (anchor[vis[0]] - w / 2) / size[0]
         for k in range(1, len(vis)):
             x[k] = x[k - 1] + (world_u[k] - world_u[k - 1]) / ((size[k] + size[k - 1]) / 2)
         z = focal / size
@@ -267,7 +286,75 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
             t = feat["time_s"][run]
             out["vx_ref"][run] = gaussian_smooth(np.gradient(x[sl], t), ref_smooth_s * fps)
             out["vz_ref"][run] = gaussian_smooth(np.gradient(z[sl], t), ref_smooth_s * fps)
+    out["still"] = detect_still(feat, out, args)
     return out
+
+
+def camera_deadband(feat, threshold=1.0):
+    """Camera position with frame-to-frame shifts below `threshold` pixels set to zero (estimation noise)."""
+    cam = feat["cam_x"].copy()
+    for a, b in feat["shots"]:
+        seg = cam[a:b]
+        if len(seg) < 2 or not np.isfinite(seg).all():
+            continue
+        steps = np.diff(seg)
+        steps[np.abs(steps) < threshold] = 0.0
+        cam[a:b] = seg[0] + np.concatenate([[0.0], np.cumsum(steps)])
+    return cam
+
+
+def detect_still(feat, meas, args):
+    """
+    Frames where Jerry stands (almost) still, e.g. while talking or gesturing. Decided by his net sideways
+    displacement over --still-window seconds: gesturing makes the measured position wobble back and forth,
+    but it gets nowhere. Hysteresis (--still-stop / --still-start) prevents flickering, and standing phases
+    shorter than --still-min seconds are ignored. Only the sideways position counts: depth is too noisy, and
+    the robot only changes depth while moving sideways anyway.
+    """
+    n = len(feat["time_s"])
+    fps = float(feat["meta"]["fps"])
+    still = np.zeros(n, dtype=bool)
+    half = max(1, int(round(getattr(args, "still_window", 0.75) * fps / 2)))
+    stop = getattr(args, "still_stop", 0.3)
+    start = getattr(args, "still_start", 0.5)
+    min_len = max(1, int(round(getattr(args, "still_min", 0.5) * fps)))
+    for run in runs(list(np.flatnonzero(np.isfinite(meas["x_meas"])))):
+        if len(run) < 3:
+            continue
+        x = meas["x_meas"][run]
+        m = len(run)
+        disp = np.empty(m)
+        for k in range(m):
+            lo_k, hi_k = max(0, k - half), min(m - 1, k + half)
+            # scale up near the ends of a run, where the window is cut short
+            disp[k] = abs(x[hi_k] - x[lo_k]) * (2 * half) / max(hi_k - lo_k, 1)
+        state = disp[0] < stop
+        flags = np.zeros(m, dtype=bool)
+        for k in range(m):
+            if state and disp[k] > start:
+                state = False
+            elif not state and disp[k] < stop:
+                state = True
+            flags[k] = state
+        for seg in runs(list(np.flatnonzero(flags))):
+            if len(seg) < min_len:
+                flags[seg] = False
+        still[np.array(run)] = flags
+    return still
+
+
+def calm_motion(t, pos, vel, still, deadband):
+    """
+    Remove small motions from one run: speeds below `deadband` become 0 and larger ones are reduced by it
+    (no jump in speed), the speed is exactly 0 while Jerry stands still, and the position is rebuilt from the
+    calmed speed so that position and speed stay consistent (no jumps).
+    """
+    v = np.sign(vel) * np.maximum(0.0, np.abs(vel) - deadband)
+    v[still] = 0.0
+    p = np.empty_like(pos)
+    p[0] = pos[0]
+    p[1:] = pos[0] + np.cumsum(0.5 * (v[1:] + v[:-1]) * np.diff(t))
+    return p, v
 
 
 def window_frames(feat, args):
@@ -448,6 +535,9 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
     s = s[s != 0]
     reversals = int(np.sum(s[1:] != s[:-1])) if len(s) > 1 else 0
     duration = t_win[-1] - t_win[0]
+    # Robot speed while Jerry barely moves (independent of the standing-still detection)
+    jerry_still = valid & (np.abs(vx_ref) < 0.5)
+    still_speed = float(np.mean(np.abs(rob_vx[jerry_still])) * 100) if jerry_still.any() else float("nan")
     return {
         "duration_s": round(float(duration), 1),
         "tracking_error_rms_cm": round(float(np.sqrt(np.mean(err ** 2)) * 100), 1),
@@ -456,6 +546,7 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
         "lateral_velocity_corr": round(corr(vx_ref[valid], rob_vx[valid]), 3),
         "depth_velocity_corr": round(corr(vz_ref[valid], rob_vy[valid]), 3),
         "lag_s": round(best_lag / feat["meta"]["fps"], 3),
+        "robot_speed_jerry_still_cms": round(still_speed, 1),
         "robot_max_speed_ms": round(float(np.max(np.abs(sim["v"]))), 2),
         "robot_mean_speed_ms": round(float(np.mean(np.abs(sim["v"]))), 2),
         "robot_max_accel_ms2": round(float(np.max(acc)), 2),
@@ -471,6 +562,7 @@ SCORE_HELP = {
     "direction_agreement_pct": "frames where Jerry moves sideways and the robot moves the same way (higher = better)",
     "lateral_velocity_corr": "correlation of Jerry's and the robot's sideways velocity (1 = perfect)",
     "lag_s": "delay of the robot behind Jerry (0 = in sync)",
+    "robot_speed_jerry_still_cms": "average sideways speed of the robot while Jerry barely moves (lower = calmer)",
     "lateral_reversals_per_min": "left/right direction changes of the robot per minute (lower = calmer)",
     "turning_in_place_pct": "time the robot spends turning on the spot",
 }
@@ -569,8 +661,11 @@ class StageView:
         return img
 
 
-def clip_frame(inp, feat, i, masks_cache, slip=False):
-    """Frame i with Jerry's mask (red with a label if the mask was discarded as a tracking slip), shot and time."""
+def clip_frame(inp, feat, i, masks_cache, slip=False, still=False):
+    """
+    Frame i with Jerry's mask (red with a label if the mask was discarded as a tracking slip), shot, time and
+    a "standing still" label while Jerry counts as standing.
+    """
     inp = Path(inp)
     sid = int(feat["shot"][i])
     if sid not in masks_cache:
@@ -585,9 +680,11 @@ def clip_frame(inp, feat, i, masks_cache, slip=False):
         frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
         if slip:
             cv2.putText(frame, "ignored: probably not Jerry", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
-    h = frame.shape[0]
+    h, w = frame.shape[:2]
     cv2.putText(frame, f"shot {sid}  t={feat['time_s'][i]:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1)
+    if still and not slip:
+        cv2.putText(frame, "standing still", (w - 150, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (120, 230, 120), 2)
     return frame
 
 
@@ -607,7 +704,7 @@ def render_variant_video(path, inp, feat, meas, win, result, sim, title, args):
     masks_cache = {}
     for j, i in enumerate(win):
         panel = view.draw(title, t_win[j], t_win, result["X"], result["Y"], j, sim, args.trail)
-        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]))
+        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]), bool(meas["still"][i]))
         ff.stdin.write(np.hstack([frame, panel]).tobytes())
     ff.stdin.close()
     assert ff.wait() == 0, "ffmpeg encoding failed"

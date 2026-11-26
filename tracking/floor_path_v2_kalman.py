@@ -15,7 +15,7 @@ import argparse
 
 import numpy as np
 
-from floor_common import add_common_args, map_absolute, run_variant, speed_scale
+from floor_common import add_common_args, calm_motion, map_absolute, run_variant, speed_scale
 from floor_path import runs
 
 NAME = "v2_kalman"
@@ -74,9 +74,14 @@ def rts_smooth(t, y, q, r, gate=3.0):
 
 
 def smooth_measurements(feat, meas, args):
-    """Kalman-smoothed position and velocity (Jerry sizes, depth already scaled) for every visible frame."""
+    """
+    Kalman-smoothed position and velocity (Jerry sizes, depth already scaled) for every visible frame, with
+    small motions removed: zero speed while Jerry stands still (gesturing, talking) and a soft deadband on
+    the speed otherwise (floor_common.calm_motion). Used by v2-v5.
+    """
     n = len(feat["time_s"])
     out = {k: np.full(n, np.nan) for k in ("x", "z", "vx", "vz")}
+    deadband = getattr(args, "deadband", 0.0)
     for a, b in feat["shots"]:
         vis = [i for i in range(a, b) if np.isfinite(meas["x_meas"][i])]
         if len(vis) < 2:
@@ -86,10 +91,12 @@ def smooth_measurements(feat, meas, args):
             if len(run) < 3:
                 continue
             t = feat["time_s"][run]
-            out["x"][run], out["vx"][run] = rts_smooth(t, meas["x_meas"][run], args.v2_q_x, args.v2_r_x)
+            still = meas["still"][run]
+            x, vx = rts_smooth(t, meas["x_meas"][run], args.v2_q_x, args.v2_r_x)
             z, vz = rts_smooth(t, meas["z_meas"][run], args.v2_q_z, args.v2_r_z)
-            out["z"][run] = z_ref + args.depth_scale * (z - z_ref)
-            out["vz"][run] = args.depth_scale * vz
+            z = z_ref + args.depth_scale * (z - z_ref)
+            out["x"][run], out["vx"][run] = calm_motion(t, x, vx, still, deadband)
+            out["z"][run], out["vz"][run] = calm_motion(t, z, args.depth_scale * vz, still, deadband)
     return out
 
 
