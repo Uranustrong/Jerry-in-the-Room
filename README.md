@@ -3,6 +3,8 @@
 Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Jerry clip on a stage.
 - **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2).
 - **Task 2:** turn his movement into a path a Scout Mini can drive on the stage.
+- **Task 3:** let the robot face the way Jerry runs, and detect events in his movement (startle, sneaking,
+  gesturing) that change how the robot moves.
 
 ## Layout
 
@@ -15,8 +17,13 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── check_sam2.py             # sanity check that SAM2 + checkpoint load
 │   ├── floor_path_center.py      # Task 2: robot path, back to the centre between scenes
 │   ├── floor_path_planned.py     # Task 2: robot path, planned starting points between scenes
-│   ├── compare_floor_paths.py    # Task 2: run both, score table + comparison video
-│   └── floor_common.py           # Task 2: shared code
+│   ├── compare_floor_paths.py    # Task 2: run both, score tables + comparison video
+│   ├── floor_common.py           # Task 2: shared code (measurement, scoring, video)
+│   ├── floor_robot.py            # Task 2: shared code (planning, robot trajectory, execution check)
+│   ├── robot_events.py           # Task 3: event detection and robot motions
+│   ├── robot_facing.py           # Task 3: facing layer (turning around to drive nose first)
+│   ├── compare_events.py         # Task 3: run with / without Task 3, report + comparison video
+│   └── scout_follower.py         # Task 2: trajectory follower (execution check; reference for the robot side)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
 ├── data/                         # not tracked: put tomAndJerry.mp4 here
 └── outputs/                      # not tracked: tracking results and robot paths
@@ -114,16 +121,23 @@ Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a
 1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
    Masks that look like Tom or an object are ignored, and standing-still phases (talking, gesturing) are detected.
 2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
-   copies Jerry's movement: no lag, stands still when he does, depth changes only as slight diagonals.
-3. **Simulate and score:** a simulated Scout Mini (skid steer, 1 m/s, 1 m/s², 2 rad/s) drives the path, and the
-   result is scored on how well it matches Jerry and how calm and feasible it is.
+   copies Jerry's movement: no lag, stands still when he does. The plan is made for a real Scout Mini:
+   - no crawling at a few cm/s (motors stall or stutter there) and jerk-limited, smooth commands
+   - the robot always faces the left/right axis and drives forwards/backwards; depth changes are one straight,
+     slight diagonal per sideways run (at most `--depth-angle` 20°), so it barely turns: wheel slip while turning
+     is what odometry cannot see
+   - quick repositioning moves, return to the centre at the end, braking to a standstill, 15 cm extra distance
+     from the stage edge for odometry drift (`--drift-margin`)
+3. **Score:** how well the robot matches Jerry, how easy the trajectory is to drive, and an **execution check**:
+   the same follower as on the robot drives it on a simulated imperfect Scout Mini (latency, motor lag, deadzone,
+   wheel slip, speed error) in 20 random runs.
 
 The two variants differ only in where each block starts:
 
 | Script | While Jerry is out of view |
 |---|---|
-| `floor_path_center.py` | the robot glides back to the centre of the stage |
-| `floor_path_planned.py` | the robot moves to where the next movement fits best (also while Jerry stands still, if needed) |
+| `floor_path_center.py` | the robot moves back to the centre of the stage |
+| `floor_path_planned.py` | the robot moves to where the next movement fits best, on the side where Jerry appears on screen (also while Jerry stands still, if needed) |
 
 ```bash
 python tracking/compare_floor_paths.py --start 340 --end 400   # both variants on one minute of the clip
@@ -131,8 +145,61 @@ python tracking/floor_path_planned.py --start 340 --end 400    # one variant, wi
 ```
 
 Outputs in `outputs/full/floor_variants/`:
-- `comparison_world.md` and `.mp4`: score table and comparison video
+- `comparison_world.md` and `.mp4`: score tables (matching Jerry, driving it) and comparison video
 - per variant: `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json`, `floor_world.mp4`
 
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
-`--no-slip-filter`. The first run caches the features (a few minutes).
+`--no-slip-filter`, `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
+
+### The robot plan: `robot_world.csv`
+
+The result for the robot side, one row every 0.04 s (25 Hz):
+
+| Column | Meaning |
+|---|---|
+| `time_s` | time in the video (e.g. 340.00 to 400.00), to sync with the clip |
+| `x_m`, `y_m` | where the robot's centre should be on the stage (m) |
+| `heading_rad` | where its nose points (0 = audience's right, pi/2 = towards the screen) |
+| `v_ms` | speed along the nose (negative = backwards, m/s) |
+| `w_rads` | turn rate (positive = counter-clockwise seen from above, rad/s) |
+
+Stage coordinates: x from the audience's left (0) to right (3 m), y from the audience (0) to the screen (2 m). The
+first row is the start pose at rest (by default the stage centre, nose to the audience's right). `v_ms` / `w_rads`
+can be sent as velocity commands (e.g. ROS `/cmd_vel` `linear.x` / `angular.z`), but without corrections the robot
+drifts; better track `x_m`, `y_m`, `heading_rad` with the measured pose, as `scout_follower.py` does. The plan stays
+within the Scout Mini limits used here (1 m/s, 1.5 m/s^2, 2 rad/s, 8 rad/s^2 for short gestures).
+
+## Task 3: facing and events
+
+Task 3 changes HOW the robot moves, never WHERE: the robot stays on Jerry's path from Task 2.
+
+**Facing** (`robot_facing.py`): Jerry faces the way he runs, so the robot should drive nose first instead of
+backwards. It turns around (180°, about 2.2 s) where it can: while standing or slow (the turn may start while it
+still brakes and end while it speeds up again) and between scenes, where the repositioning move becomes a curve.
+During a turn it covers the same displacement as the plan, so it ends up on Jerry's path (at most a few cm of curve
+while Jerry is visible). The turns are planned over the whole clip, per movement run: it turns before a run where
+there is a pause long enough (the turn may overlap the slow start and end of the neighbouring movements), early in
+the pause so that it already faces the next movement while it waits, choosing the turns that minimise the time it
+faces away from where it goes next. On 340–400 s it drives nose first 78–87 % of the time instead of 50 %, on the
+whole clip 71–74 % (the rest are quick direction changes without time to turn). The 180° turns need a gyro on the real robot for the heading: wheel odometry misjudges them.
+
+**Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
+
+| Event | Detected when | Robot motion |
+|---|---|---|
+| startle | he stops dead after running or bolts from standing (real displacement, reliable mask) | a big quick twist on the spot (up to ±20°); after a stop followed by a shiver |
+| sneaking | slow but steady movement for a second or more | stop-and-go steps over the same distance |
+| gesturing | he stands while his body moves (talking, teasing) | fidget: wiggles on the spot for as long as he gestures |
+
+Turns on the spot are symmetric and only happen while the robot stands; the startle twist may use 8 rad/s² and
+sneaking steps 1.5 m/s². With a gyro, the simulated real robot stays within 5–7 cm of the
+plan and on the stage (1-minute clip and whole clip).
+
+```bash
+python tracking/compare_events.py --start 340 --end 400        # back to center / planned, without and with Task 3
+python tracking/compare_events.py --events startle sneak       # only some event kinds (--no-facing: events only)
+```
+
+Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
+scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the four stage views:
+plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).
