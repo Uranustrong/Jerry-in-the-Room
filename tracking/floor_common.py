@@ -1,5 +1,6 @@
 """
-Task 2: shared code for floor_path_center.py, floor_path_planned.py and compare_floor_paths.py.
+Task 2: shared code for floor_path_center.py, floor_path_planned.py and compare_floor_paths.py (the planning and
+the robot trajectory are in floor_robot.py).
 
 Reads only the Task 1 output (frames/, masks/, shots.json, meta.json) and turns Jerry's movement into a path for
 a Scout Mini on the stage (3 m wide x 2 m deep by default):
@@ -7,11 +8,10 @@ a Scout Mini on the stage (3 m wide x 2 m deep by default):
                  camera motion in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
   2. Measurement tracking slips (masks on Tom or objects) are ignored; Jerry's sideways position x and
                  distance z in Jerry sizes, his standing-still phases, and his reference velocity for scoring.
-  3. Planning    movement blocks separated by gaps, cuts and standing phases; within a block the robot copies
-                 Jerry's calmed velocity; the variants differ only in where each block starts (plan_scenes).
-  4. Robot       a simulated Scout Mini (skid steer: drives forwards or backwards and turns in place, limited
-                 speed, acceleration and turn rate) follows the planned path in real time.
-  5. Scoring     how well the robot matches Jerry and how feasible / calm its motion is.
+  3. Planning    helpers for floor_robot.plan_scenes: movement blocks separated by gaps, cuts and standing phases,
+                 minimum-jerk moves, start points, the speed scale.
+  4. Scoring     how well the robot matches Jerry (floor_robot adds how easy it is to drive).
+  Output and video: CSV files, scores and the stage view next to the clip.
 
 Stage coordinates: X = 0..width from the audience's left to right, Y = 0..depth from the audience (Y = 0) to the
 screen (Y = depth). Jerry moving away from the camera = robot moving towards the screen. Heading 0 = facing +X,
@@ -68,6 +68,11 @@ def gaussian_smooth(values, sigma):
     kernel = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
     kernel /= kernel.sum()
     return np.convolve(np.pad(values, r, mode="edge"), kernel, mode="valid")
+
+
+def wrap(a):
+    """Angle(s) wrapped to [-pi, pi)."""
+    return (a + np.pi) % (2 * np.pi) - np.pi
 
 
 def runs(indices):
@@ -190,8 +195,6 @@ def add_common_args(p):
                    help="seconds kept free at the end of a gap for the robot to turn back parallel to the screen")
     p.add_argument("--reposition", type=float, default=0.8,
                    help="share of the speed and acceleration limits used for moves while Jerry is out of view")
-    p.add_argument("--max-angle", type=float, default=25.0,
-                   help="largest diagonal (degrees off the left/right axis) used to realise depth changes")
     p.add_argument("--fill", type=float, default=1.3, help="share of the speed limit used by fast movements")
     p.add_argument("--k-max", type=float, default=0.2, help="largest scale in metres per Jerry size")
     p.add_argument("--q-x", type=float, default=30.0,
@@ -561,7 +564,7 @@ def zero_lag_rate_limit(values, max_step):
     return (fwd + bwd) / 2
 
 
-# ---------- 3. Scene planning (shared by the center and planned variants) ----------
+# ---------- 3. Planning helpers (used by floor_robot.plan_scenes) ----------
 
 def min_jerk(s):
     """Minimum-jerk position profile on [0, 1]: zero speed and acceleration at both ends."""
@@ -642,85 +645,6 @@ def soft_limit(u, half_range):
     return half_range * np.tanh(u / half_range)
 
 
-def plan_scenes(feat, meas, win, args, strategy, start_rule):
-    """
-    Reference path on the stage for the center and planned variants; the two differ only in where each movement
-    block starts. Shared by both:
-      - blocks: a new block starts after a gap (Jerry not visible for at least --min-gap seconds), at every cut,
-        and after a standing phase of at least --min-standing seconds
-      - motion: within a block the robot copies Jerry's calmed Kalman velocity (no lag, acceleration limited,
-        depth only as a diagonal of the sideways motion, no drift): it stands still when he stands still
-      - ramps: if Jerry is already moving at a block's edge, the block borrows a ramp margin (at most a third of
-        the gap next to it) so the robot can already be moving when he runs into view and brake after he leaves
-    `start_rule(kind, prev, box_lo, box_hi, j0, window, ctx)` returns (target, move_time) for the block, where
-    kind is "gap", "still" or "cut" and the box is where the block's whole motion fits. With strategy "planned",
-    a block that needs more room than the stage has is scaled down and positions are clipped to the workspace;
-    with "centre", blocks are not scaled and the whole path is squeezed into the workspace with a soft limit
-    around the centre (the robot slows down near a wall instead of stopping dead).
-    Returns (X, Y, k, counts).
-    """
-    s = smooth_measurements(feat, meas, args)
-    fps = float(feat["meta"]["fps"])
-    dt = 1.0 / fps
-    t_win = feat["time_s"][win]
-    vx = s["vx"][win]
-    vz = s["vz"][win]
-    active = np.isfinite(vx)
-    k = speed_scale(np.nan_to_num(vx), np.zeros(len(win)), args.v_max, fill=args.fill, k_max=args.k_max)
-    lo, hi = workspace(args)
-    room = hi - lo
-    centre = stage_centre(args)
-    tan_max = np.tan(np.radians(args.max_angle))
-    v_lim = 0.9 * args.v_max
-    max_step = 0.8 * args.a_max * dt
-    ramp = int(np.ceil(v_lim / (0.8 * args.a_max) * fps))
-    X, Y = np.full(len(win), np.nan), np.full(len(win), np.nan)
-    blocks = plan_blocks(active, meas["still"][win], feat["shot"][win], int(round(args.min_gap * fps)),
-                         int(round(args.min_standing * fps)))
-    counts = {"gap": [0, 0], "still": [0, 0], "cut": [0, 0], "scaled": 0, "blocks": len(blocks)}
-    ctx = {"lo": lo, "hi": hi, "room": room, "centre": centre, "feat": feat, "win": win}
-    prev = centre.copy()
-    prev_j, prev_t = -1, t_win[0]
-    for n_b, (j0, j1, kind) in enumerate(blocks):
-        free_before = j0 - prev_j - 1
-        free_after = (blocks[n_b + 1][0] if n_b + 1 < len(blocks) else len(win)) - j1 - 1
-        pad0 = min(ramp, free_before // 3) if abs(k * np.nan_to_num(vx[j0])) > 0.05 else 0
-        pad1 = min(ramp, free_after // 3) if abs(k * np.nan_to_num(vx[j1])) > 0.05 else 0
-        a0, a1 = j0 - pad0, j1 + pad1
-        VX = zero_lag_rate_limit(np.clip(k * np.nan_to_num(vx[a0:a1 + 1]), -v_lim, v_lim), max_step)
-        VY = zero_lag_rate_limit(np.clip(k * np.nan_to_num(vz[a0:a1 + 1]), -v_lim, v_lim), max_step)
-        VY = np.clip(VY, -tan_max * np.abs(VX), tan_max * np.abs(VX))
-        path = np.column_stack([np.concatenate([[0.0], np.cumsum(VX[:-1]) * dt]),
-                                np.concatenate([[0.0], np.cumsum(VY[:-1]) * dt])])
-        if strategy == "planned":
-            scale = min(1.0, *(room / np.maximum(np.ptp(path, axis=0), 1e-9)))
-            if scale < 1.0:
-                counts["scaled"] += 1
-                path *= scale
-        box_lo = lo - path.min(axis=0)
-        box_hi = hi - path.max(axis=0)
-        window = t_win[a0] - prev_t
-        counts[kind][0] += 1
-        target, move_time = start_rule(kind, prev, box_lo, box_hi, j0, window, ctx)
-        if np.hypot(*(target - prev)) > 1e-3:
-            counts[kind][1] += 1
-        for j in range(prev_j + 1, a0):
-            f = min_jerk((t_win[j] - prev_t) / max(move_time, 1e-9))
-            X[j], Y[j] = prev + (target - prev) * f
-        block_xy = target + path
-        if strategy == "planned":
-            block_xy = np.clip(block_xy, lo, hi)
-        X[a0:a1 + 1], Y[a0:a1 + 1] = block_xy[:, 0], block_xy[:, 1]
-        prev = block_xy[-1]
-        prev_j, prev_t = a1, t_win[a1]
-    X[prev_j + 1:], Y[prev_j + 1:] = prev[0], prev[1]
-    if strategy == "centre":
-        half = room / 2
-        X = centre[0] + soft_limit(X - centre[0], half[0])
-        Y = centre[1] + soft_limit(Y - centre[1], half[1])
-    return X, Y, k, counts
-
-
 def window_frames(feat, args):
     """Frame indices inside --start/--end (whole clip by default)."""
     t = feat["time_s"]
@@ -742,68 +666,7 @@ def speed_scale(vx, vz, v_max, fill=0.8, k_max=0.12):
     return float(min(k_max, fill * v_max / np.percentile(speed, 95)))
 
 
-# ---------- 4. Simulated Scout Mini ----------
-
-def wrap(a):
-    return (a + np.pi) % (2 * np.pi) - np.pi
-
-
-def simulate_robot(t_ref, X_ref, Y_ref, args, dt=0.02, kp=2.5, k_theta=5.0, switch_margin=0.35,
-                   deadband=0.02, slow=0.1, full_turn_speed=0.15):
-    """
-    A skid-steer robot following the time-indexed reference (feed-forward velocity + position feedback).
-    It drives forwards or backwards, whichever needs less turning (with hysteresis), turns in place when it
-    points far off, and respects the speed, acceleration, turn-rate and angular acceleration limits.
-    Like a real controller it ignores position errors below `deadband` metres, does not turn for corrections
-    slower than `slow` m/s (it only moves along its heading then), and turns less at low speed.
-    Returns a dict of arrays at the simulation times.
-    """
-    t = np.arange(t_ref[0], t_ref[-1] + 1e-9, dt)
-    rx = np.interp(t, t_ref, X_ref)
-    ry = np.interp(t, t_ref, Y_ref)
-    vx_ff = np.gradient(rx, t)
-    vy_ff = np.gradient(ry, t)
-    n = len(t)
-    px, py, th = np.empty(n), np.empty(n), np.empty(n)
-    v_out, w_out = np.zeros(n), np.zeros(n)
-    px[0], py[0], th[0] = rx[0], ry[0], 0.0
-    v = w = 0.0
-    direction = 1.0
-    for k in range(1, n):
-        ex, ey = rx[k - 1] - px[k - 1], ry[k - 1] - py[k - 1]
-        e = np.hypot(ex, ey)
-        if e > 0:
-            shrink = max(0.0, e - deadband) / e
-            ex, ey = ex * shrink, ey * shrink
-        dx = vx_ff[k - 1] + kp * ex
-        dy = vy_ff[k - 1] + kp * ey
-        speed = np.hypot(dx, dy)
-        if speed < slow:
-            # Small correction: move along the current heading only, no turning
-            v_cmd = dx * np.cos(th[k - 1]) + dy * np.sin(th[k - 1])
-            w_cmd = 0.0
-        else:
-            ang = np.arctan2(dy, dx)
-            err_f = wrap(ang - th[k - 1])
-            err_b = wrap(ang + np.pi - th[k - 1])
-            err_cur = err_f if direction > 0 else err_b
-            err_other = err_b if direction > 0 else err_f
-            if abs(err_other) + switch_margin < abs(err_cur):
-                direction = -direction
-                err_cur = err_other
-            w_cmd = np.clip(k_theta * err_cur, -args.w_max, args.w_max) * min(1.0, speed / full_turn_speed)
-            align = np.cos(err_cur) if abs(err_cur) < np.radians(70) else 0.0
-            v_cmd = direction * min(speed * align, args.v_max)
-        v += np.clip(v_cmd - v, -args.a_max * dt, args.a_max * dt)
-        w += np.clip(w_cmd - w, -args.alpha_max * dt, args.alpha_max * dt)
-        th[k] = wrap(th[k - 1] + w * dt)
-        px[k] = px[k - 1] + v * np.cos(th[k - 1]) * dt
-        py[k] = py[k - 1] + v * np.sin(th[k - 1]) * dt
-        v_out[k], w_out[k] = v, w
-    return {"t": t, "x": px, "y": py, "theta": th, "v": v_out, "w": w_out, "ref_x": rx, "ref_y": ry}
-
-
-# ---------- 5. Scoring ----------
+# ---------- 4. Scoring ----------
 
 def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
     """Scores for one variant over the window frames."""
@@ -1015,31 +878,3 @@ def render_variant_video(path, inp, feat, meas, win, result, sim, title, args):
         ff.stdin.write(np.hstack([frame, panel]).tobytes())
     ff.stdin.close()
     assert ff.wait() == 0, "ffmpeg encoding failed"
-
-
-# ---------- Running one variant ----------
-
-def run_variant(name, title, compute, args):
-    """Load, compute the variant's reference, simulate the robot, score and write everything."""
-    inp = Path(args.inp)
-    feat = load_features(inp, args.mode)
-    meas = measure(feat, args)
-    win = window_frames(feat, args)
-    if len(win) < 2:
-        raise SystemExit("No frames in the selected time range")
-    n_slip = int((meas["slip"][win] & feat["visible"][win]).sum())
-    n_vis = int(feat["visible"][win].sum())
-    print(f"Tracking slips ignored: {n_slip} of {n_vis} frames with a mask")
-    result = compute(feat, meas, win, args)
-    sim = simulate_robot(feat["time_s"][win], result["X"], result["Y"], args)
-    scores = evaluate(feat, meas, win, result["X"], result["Y"], sim, args)
-    out_dir = inp / "floor_variants" / name
-    write_outputs(out_dir, name, feat, meas, win, result, sim, scores, args)
-    print_scores(name, scores)
-    if not args.no_video:
-        video = out_dir / f"floor_{args.mode}.mp4"
-        print("Rendering video ...")
-        render_variant_video(video, inp, feat, meas, win, result, sim, title, args)
-        print(f"Wrote {video}")
-    print(f"Outputs in {out_dir}")
-    return feat, meas, win, result, sim, scores

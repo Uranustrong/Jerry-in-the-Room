@@ -15,8 +15,11 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── check_sam2.py             # sanity check that SAM2 + checkpoint load
 │   ├── floor_path_center.py      # Task 2: robot path, back to the centre between scenes
 │   ├── floor_path_planned.py     # Task 2: robot path, planned starting points between scenes
-│   ├── compare_floor_paths.py    # Task 2: run both, score table + comparison video
-│   └── floor_common.py           # Task 2: shared code
+│   ├── compare_floor_paths.py    # Task 2: run both, score tables + comparison video
+│   ├── floor_common.py           # Task 2: shared code (measurement, scoring, video)
+│   ├── floor_robot.py            # Task 2: shared code (planning, robot trajectory, execution check)
+│   ├── scout_follower.py         # Task 2: trajectory follower (used by the player and the execution check)
+│   └── scout_player.py           # Task 2: drives the Scout Mini along robot_world.csv (ROS 1)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
 ├── data/                         # not tracked: put tomAndJerry.mp4 here
 └── outputs/                      # not tracked: tracking results and robot paths
@@ -114,16 +117,23 @@ Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a
 1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
    Masks that look like Tom or an object are ignored, and standing-still phases (talking, gesturing) are detected.
 2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
-   copies Jerry's movement: no lag, stands still when he does, depth changes only as slight diagonals.
-3. **Simulate and score:** a simulated Scout Mini (skid steer, 1 m/s, 1 m/s², 2 rad/s) drives the path, and the
-   result is scored on how well it matches Jerry and how calm and feasible it is.
+   copies Jerry's movement: no lag, stands still when he does. The plan is made for a real Scout Mini:
+   - no crawling at a few cm/s (motors stall or stutter there) and jerk-limited, smooth commands
+   - the robot always faces the left/right axis and drives forwards/backwards; depth changes are one straight,
+     slight diagonal per sideways run (at most `--depth-angle` 20°), so it barely turns: wheel slip while turning
+     is what odometry cannot see
+   - quick repositioning moves, return to the centre at the end, braking to a standstill, 15 cm extra distance
+     from the stage edge for odometry drift (`--drift-margin`)
+3. **Score:** how well the robot matches Jerry, how easy the trajectory is to drive, and an **execution check**:
+   the same follower as on the robot drives it on a simulated imperfect Scout Mini (latency, motor lag, deadzone,
+   wheel slip, speed error) in 20 random runs.
 
 The two variants differ only in where each block starts:
 
 | Script | While Jerry is out of view |
 |---|---|
-| `floor_path_center.py` | the robot glides back to the centre of the stage |
-| `floor_path_planned.py` | the robot moves to where the next movement fits best (also while Jerry stands still, if needed) |
+| `floor_path_center.py` | the robot moves back to the centre of the stage |
+| `floor_path_planned.py` | the robot moves to where the next movement fits best, on the side where Jerry appears on screen (also while Jerry stands still, if needed) |
 
 ```bash
 python tracking/compare_floor_paths.py --start 340 --end 400   # both variants on one minute of the clip
@@ -131,8 +141,27 @@ python tracking/floor_path_planned.py --start 340 --end 400    # one variant, wi
 ```
 
 Outputs in `outputs/full/floor_variants/`:
-- `comparison_world.md` and `.mp4`: score table and comparison video
+- `comparison_world.md` and `.mp4`: score tables (matching Jerry, driving it) and comparison video
 - per variant: `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json`, `floor_world.mp4`
 
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
-`--no-slip-filter`. The first run caches the features (a few minutes).
+`--no-slip-filter`, `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
+
+### Running it on the Scout Mini
+
+Copy `scout_follower.py`, `scout_player.py` and a `robot_world.csv` to the robot (ROS 1 with `scout_ros`):
+
+```bash
+rosrun scout_bringup bringup_can2usb.bash   # first time ever: rosrun scout_bringup setup_can2usb.bash
+roslaunch scout_bringup scout_mini_robot_base.launch
+python3 scout_player.py robot_world.csv --measure-lead   # once: prints the robot's reaction time
+python3 scout_player.py robot_world.csv --lead 0.27      # --dry-run: test without ROS
+```
+
+The player checks the file, says where to place the robot (start: stage centre, facing the audience's right),
+counts down after Enter (start the video at GO), follows the trajectory with odometry corrections and stops at the
+end, on Ctrl+C, if `/odom` goes silent or if the robot leaves the stage. `--lead` compensates the robot's reaction
+time (`--measure-lead` drives about 0.4 m forwards and backwards to measure it). Wheel odometry is fine for about
+a minute; for longer runs use a gyro (`--imu-topic /camera/imu --imu-axis -y` for a forward-facing RealSense
+D435i), which keeps the simulated error within about 5 cm over the whole clip. Every run is logged to
+`player_log.csv` (plan, estimated pose, commands).
