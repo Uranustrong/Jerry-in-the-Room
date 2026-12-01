@@ -113,6 +113,40 @@ Notes:
 - Tracking can lose Jerry at scene cuts; run one shot at a time.
 - On Apple Silicon (MPS), the tiny model runs at roughly 1.3–1.5 s per frame.
 - Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.
+- The video is matched by file name only, so an output folder made on another computer keeps its frames and clicks.
+
+### Repairing the tracking with YOLO
+
+SAM2 follows Jerry from frame to frame, so once it loses him (fast motion, Jerry leaving and coming back) it stays
+wrong or grabs something else. A YOLO detector looks at every frame on its own and gives SAM2 a fresh box there.
+No YOLO model knows Jerry, so it is trained on this video, with the SAM2 masks as labels:
+
+```bash
+pip install ultralytics
+python tracking/yolo_jerry.py dataset   # labels from the SAM2 masks -> outputs/yolo/dataset/
+python tracking/yolo_jerry.py train     # -> outputs/yolo/jerry_yolo.pt (CPU: hours; --device 0 on a GPU: minutes)
+python tracking/yolo_jerry.py detect    # -> outputs/full/yolo_boxes.csv
+python tracking/track_full.py --no-annotate --yolo
+python tracking/tracking_quality.py outputs/yolo/before/jerry_full.csv outputs/full/jerry_full.csv --names before after
+```
+
+- `dataset` leaves out frames that look wrong: glitches (jumps, size jumps, flicker) and their neighbours, masks in
+  pieces, and stretches without a click (after Jerry was gone, SAM2 sometimes picks up something else, e.g. a
+  lamp). Frames of skipped shots are the negatives ("no Jerry"). Shots 10, 13, 22, 29, 36, 44 are kept out of
+  training to check the detector on unseen shots.
+- `--yolo` compares each clicked shot with the detections, and YOLO only corrects, it never adds a Jerry:
+  - inside a stretch of mask that contains a click, where a confident YOLO box (conf >= `--yolo-conf`, confirmed
+    by a neighbouring frame) and the mask disagree (SAM2 slid onto something else or grew too big), the box becomes
+    a SAM2 prompt and the shot is tracked again (up to `--yolo-rounds` times)
+  - mask stretches without a click or prompt that YOLO does not confirm are dropped (SAM2 picked up a lamp, Tom, ...)
+  - YOLO detections where the tracking has no Jerry are only listed (its false detections there were motion streaks,
+    the sofa and the MGM lion), as are skipped shots where YOLO sees Jerry; check them with `--redo`
+  Your clicks always win. The box prompts are saved in `yolo_prompts.json`.
+- SAM2 is slow on a CPU (about 8 s per frame); the repair is faster on a GPU (e.g. Google Colab).
+- Result on this video (`tracking_quality.py`): glitch frames 294 -> 194, flicker 34 -> 3, about 150 frames of wrong
+  masks removed (lamp, table leg, Tom, smoke, sofa), shots 20 and 40 re-tracked where SAM2 had slid off Jerry.
+- The output files are the same as before (`masks/`, `jerry_full.csv`, `jerry_full.mp4`), so Tasks 2 and 3 work
+  unchanged; delete `outputs/full/floor_variants/cache_*.npz` so they pick up the new tracking.
 
 ## Task 2: Jerry's movement on the stage
 
