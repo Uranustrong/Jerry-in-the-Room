@@ -14,11 +14,13 @@ angular-acceleration limits):
 During the turn the robot drives along its turning nose and gets a smooth extra speed term that makes it cover exactly
 the same displacement, so it ends up where the plan is (slow phases: a few cm of curve; between scenes: a visible
 arc, but nobody on screen to match). Turns that would break the speed or acceleration limits or come too close to
-the stage edge are not made. At each chance the robot faces the way it will mostly move until the next chance (only if
-that is clear: >= 60 % of the moving time). Turns finish just before the chance ends and alternate their direction,
-so the rotation cancels out.
+the stage edge are not made. The turns are planned over the whole clip, per movement run (one sideways direction):
+the robot can turn before a run if the pause before it is long enough, and the turns are chosen (dynamic
+programming) to minimise the time it faces away from where it goes next (driving backwards, and standing in view
+just before a run), with a small penalty per turn. Each turn happens early in the pause, so the robot already faces
+the next movement while it waits, and the turns alternate their direction, so the rotation cancels out.
 
-Needs a gyro on the real robot (scout_player.py --imu-topic): skid-steer wheel odometry misjudges a 180-degree turn
+Needs a gyro on the real robot for the heading: skid-steer wheel odometry misjudges a 180-degree turn
 by tens of degrees, and the robot would then drive off at an angle.
 """
 import numpy as np
@@ -87,10 +89,58 @@ def turn_move(sim, i0, rates, args, min_clearance=0.1):
     return v, th, w, x, y
 
 
-def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, margin=0.15):
+def movement_runs(vx, min_speed):
+    """Stretches (first, last sample) in which the robot moves sideways in one direction faster than min_speed."""
+    sgn = np.where(np.abs(vx) > min_speed, np.sign(vx), 0.0)
+    out, k = [], 0
+    while k < len(sgn):
+        if sgn[k] == 0:
+            k += 1
+            continue
+        e = k
+        while e + 1 < len(sgn) and sgn[e + 1] == sgn[k]:
+            e += 1
+        out.append((k, e))
+        k = e + 1
+    return out
+
+
+def plan_turns(runs, sgn, dur, can_turn, start_nose, penalty):
+    """
+    Which runs to turn around before (dynamic programming): minimise the time driven backwards plus `penalty` seconds
+    per turn, where a turn is only possible before runs with can_turn. Returns the run indices to turn before.
+    """
+    inf = float("inf")
+    cost = {start_nose: 0.0, -start_nose: inf}
+    back = []
+    for i in range(len(runs)):
+        new, choice = {}, {}
+        for nose in (1.0, -1.0):
+            stay = cost[nose]
+            turn = cost[-nose] + penalty if can_turn[i] else inf
+            new[nose], choice[nose] = (stay, False) if stay <= turn else (turn, True)
+            new[nose] += dur[i] if nose != sgn[i] else 0.0
+        cost = new
+        back.append(choice)
+    nose = min(cost, key=cost.get)
+    turn_before = []
+    for i in range(len(runs) - 1, -1, -1):
+        if back[i][nose]:
+            turn_before.append(i)
+            nose = -nose
+    return sorted(turn_before)
+
+
+def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, run_speed=0.1, margin=0.05, penalty=0.4,
+                 standing=3.0):
     """
     Turn the robot around where it can (see the module docstring). `gaps` are the time intervals in which Jerry is out
     of view, `blocked` those of other turns on the spot. Changes sim in place; returns the turns as [(t0, t1)].
+    The plan is split into movement runs (one sideways direction each); before a run, the robot can turn if the pause
+    before it has a long enough stretch that is slow or without Jerry. The turns are chosen over the whole clip to
+    minimise the time the robot faces away from where it goes next (driving backwards, and standing in view just
+    before a run), plus `penalty` seconds per turn so it does not turn for a short twitch. Each turn happens early in
+    the pause, so the robot already faces the next movement while it waits.
     """
     t, dt = sim["t"], sim["t"][1] - sim["t"][0]
     allowed = np.abs(sim["v"]) < turn_speed
@@ -100,40 +150,67 @@ def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, margin=0.15):
         allowed &= ~((t >= b0 - 0.1) & (t <= b1 + 0.1))
     allowed[0] = False  # the robot starts as placed
     profile = turn_rates(np.pi, args, dt)
-    pad = int(round(margin / dt))
-    chances = [run for run in fc.runs(list(np.flatnonzero(allowed))) if len(run) >= len(profile) + 2 * pad]
+    n, pad = len(profile), int(round(margin / dt))
     vx = sim["v"] * np.cos(sim["theta"])  # sideways velocity: the same with or without turns
-    turns = []
-    direction = 1.0
-    for n_c, run in enumerate(chances):
-        # Until the next chance to turn: which way does the robot mostly move?
-        end = chances[n_c + 1][0] if n_c + 1 < len(chances) else len(t)
-        seg = np.arange(run[-1] + 1, end)
-        right, left = np.sum(vx[seg] > 0.1), np.sum(vx[seg] < -0.1)
-        if right + left == 0 or max(right, left) < 0.6 * (right + left):
-            continue  # no clear direction: not worth a turn
-        if (1.0 if right > left else -1.0) == nose_direction(sim["theta"][run[-1]]):
-            continue
-        i0 = run[-1] - pad - len(profile) + 1  # finish just before the chance ends
-        new = None
-        for sign in (direction, -direction):  # the other way round if this one does not fit
-            new = turn_move(sim, i0, sign * profile, args)
-            if new is not None:
+    runs = movement_runs(vx, run_speed)
+    sgn = [float(np.sign(vx[k0])) for k0, _ in runs]
+    visible = np.ones(len(t), dtype=bool)
+    for g0, g1 in gaps:
+        visible &= ~((t >= g0) & (t <= g1))
+    # What counts for a run: its driving time, plus the time Jerry is visible and standing just before it (up to
+    # `standing` s), in which he already faces where he will go and the robot should too
+    dur = []
+    for i, (k0, k1) in enumerate(runs):
+        lo = max(runs[i - 1][1] + 1 if i else 0, k0 - int(round(standing / dt)))
+        dur.append((k1 - k0 + 1) * dt + np.sum(visible[lo:k0]) * dt)
+    # Where could the robot turn before each run? Early in the latest long enough allowed stretch of the pause before
+    # it, so that it already faces the next movement while it waits (preferably while Jerry is out of view)
+    # The search reaches a little into the neighbouring runs: their slow start / end may overlap the turn
+    reach = int(round(0.4 / dt))
+    slots = []
+    for i, (k0, _) in enumerate(runs):
+        lo = max(0, runs[i - 1][1] + 1 - reach) if i else 0
+        hi = min(runs[i][1], k0 + reach)
+        stretches = [s for s in fc.runs([j for j in range(lo, hi) if allowed[j]]) if len(s) >= n + 2 * pad]
+        slots.append(stretches[-1][0] + pad if stretches else None)
+    start_nose = float(nose_direction(sim["theta"][0]))
+    while True:
+        chosen = plan_turns(runs, sgn, dur, [s is not None for s in slots], start_nose, penalty)
+        # Try the turns in time order; one that does not fit (limits, stage edge) is ruled out and the plan redone
+        failed = None
+        trial = {k: sim[k].copy() for k in ("v", "theta", "w", "x", "y")}
+        trial["t"] = t
+        made, direction = [], 1.0
+        for i in chosen:
+            i0 = slots[i]
+            new, sign = None, direction
+            for sign in (direction, -direction):  # the other way round if this one does not fit
+                new = turn_move(trial, i0, sign * profile, args)
+                if new is not None:
+                    break
+            if new is None:
+                failed = i
                 break
-        if new is None:
-            continue
-        v, th, w, x, y = new
-        i1 = i0 + len(profile)
-        sim["v"], sim["theta"], sim["w"] = sim["v"].copy(), sim["theta"].copy(), sim["w"].copy()
-        sim["x"], sim["y"] = sim["x"].copy(), sim["y"].copy()
-        if i1 < len(t):  # close the tiny numerical gap to the rest of the plan
-            sim["x"][i1:] += x[-1] + v[-1] * np.cos(th[-1]) * dt - sim["x"][i1]
-            sim["y"][i1:] += y[-1] + v[-1] * np.sin(th[-1]) * dt - sim["y"][i1]
-        sim["v"][i0:i1], sim["theta"][i0:i1], sim["w"][i0:i1] = v, th, w
-        sim["x"][i0:i1], sim["y"][i0:i1] = x, y
-        sim["theta"][i1:] += np.sum(sign * profile) * dt
-        sim["v"][i1:] *= -1  # same path, nose first
-        direction = -sign  # alternate: the turns cancel out
-        turns.append((float(t[i0]), float(t[i1 - 1])))
+            apply_turn(trial, i0, sign * profile, new, dt)
+            made.append((float(t[i0]), float(t[i0 + n - 1])))
+            direction = -sign  # alternate: the turns cancel out
+        if failed is None:
+            break
+        slots[failed] = None
+    for k, val in trial.items():
+        sim[k] = val
     sim["theta"] = fc.wrap(sim["theta"])
-    return turns
+    return made
+
+
+def apply_turn(sim, i0, rates, new, dt):
+    """Put a turn computed by turn_move into sim: the window, then the rest of the plan turned around."""
+    v, th, w, x, y = new
+    i1 = i0 + len(rates)
+    if i1 < len(sim["v"]):  # close the tiny numerical gap to the rest of the plan
+        sim["x"][i1:] += x[-1] + v[-1] * np.cos(th[-1]) * dt - sim["x"][i1]
+        sim["y"][i1:] += y[-1] + v[-1] * np.sin(th[-1]) * dt - sim["y"][i1]
+    sim["v"][i0:i1], sim["theta"][i0:i1], sim["w"][i0:i1] = v, th, w
+    sim["x"][i0:i1], sim["y"][i0:i1] = x, y
+    sim["theta"][i1:] += np.sum(rates) * dt
+    sim["v"][i1:] *= -1  # same path, nose first

@@ -11,7 +11,7 @@ Output in <in>/floor_variants/:
   events_<mode>.md        the events and the score tables
   events_<mode>.mp4       the clip with the current event, an event timeline, and the stage views: plain Task 2
                           (top) and with Task 3 (bottom); the gesture or turn the robot performs is shown in each view
-  center_events/, planned_events/   path_*.csv, robot_*.csv (for scout_player.py), scores_*.json
+  center_events/, planned_events/   path_*.csv, robot_*.csv (the robot plan), scores_*.json
 
 Usage (from the project root):
   python tracking/compare_events.py --start 340 --end 400
@@ -51,29 +51,8 @@ def active_event(events, t):
     return None
 
 
-def strip_chart(img, box, t_now, series, v_max, label, before=4.0, after=2.0):
-    """Plot series [(t, values, colour)] over [t_now - before, t_now + after] into box (x0, y0, x1, y1)."""
-    x0, y0, x1, y1 = box
-    cv2.rectangle(img, (x0, y0), (x1, y1), (60, 60, 60), 1)
-    mid = (y0 + y1) // 2
-    cv2.line(img, (x0, mid), (x1, mid), (45, 45, 45), 1)
-    x_now = int(x0 + before / (before + after) * (x1 - x0))
-    cv2.line(img, (x_now, y0), (x_now, y1), (200, 200, 200), 1)
-    for t, values, color in series:
-        sel = np.flatnonzero((t >= t_now - before) & (t <= t_now + after))[::2]
-        if len(sel) < 2:
-            continue
-        xs = x0 + (t[sel] - (t_now - before)) / (before + after) * (x1 - x0)
-        ys = mid - np.clip(values[sel] / v_max, -1, 1) * (y1 - y0) / 2
-        cv2.polylines(img, [np.column_stack([xs, ys]).astype(np.int32)], False, color, 1, cv2.LINE_AA)
-    cv2.putText(img, label, (x0 + 4, y0 + 13), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (170, 170, 170), 1)
-
-
-def timeline_panel(width, height, events, t_win, t_now, compare=None):
-    """
-    Legend, strip charts of the planned variant without (grey) and with events (green) around now, and every event
-    as a coloured mark on a time axis with the current time as a cursor.
-    """
+def timeline_panel(width, height, events, t_win, t_now):
+    """Legend, and every event as a coloured mark on a time axis with the current time as a cursor."""
     img = np.full((height, width, 3), 20, np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
     items = [((0, 165, 255), "orange: Jerry's motion on the stage"), (fc.ROBOT_COLOR, "green: Scout Mini")]
@@ -85,14 +64,6 @@ def timeline_panel(width, height, events, t_win, t_now, compare=None):
         x, y = 12 + (k % 3) * 236, 50 + (k // 3) * 22
         cv2.rectangle(img, (x, y - 11), (x + 14, y + 3), color, -1)
         cv2.putText(img, f"{label} -> {motion}", (x + 22, y), font, 0.4, (220, 220, 220), 1)
-    if compare is not None:
-        base, with_events = compare
-        grey = (150, 150, 150)
-        for k, (key, v_max, label) in enumerate([("vx", 0.6, "planned: sideways speed (+-0.6 m/s), grey = Task 2, "
-                                                 "green = with Task 3"), ("heading", 30.0, "heading (+-30 deg, turning around goes off the chart)")]):
-            box = (12, 86 + k * 78, width - 12, 156 + k * 78)
-            strip_chart(img, box, t_now, [(base["t"], base[key], grey), (with_events["t"], with_events[key],
-                                                                         fc.ROBOT_COLOR)], v_max, label)
     y0, y1, x0, x1 = height - 60, height - 30, 12, width - 12
     cv2.rectangle(img, (x0, y0), (x1, y1), (60, 60, 60), 1)
     span = max(t_win[-1] - t_win[0], 1e-6)
@@ -118,11 +89,6 @@ def render(path, inp, feat, meas, win, results, events, args, panel=360):
     t_win = feat["time_s"][win]
     masks_cache = {}
     font = cv2.FONT_HERSHEY_SIMPLEX
-    sims = dict((name, r["sim"]) for name, r in results)
-    compare = None
-    if "planned" in sims and "planned_events" in sims:
-        compare = [{"t": s["t"], "vx": s["v"] * np.cos(s["theta"]), "heading": np.degrees(fc.wrap(s["theta"]))}
-                   for s in (sims["planned"], sims["planned_events"])]
     for j, i in enumerate(win):
         t = t_win[j]
         canvas = np.zeros((height, width, 3), np.uint8)
@@ -134,7 +100,7 @@ def render(path, inp, feat, meas, win, results, events, args, panel=360):
             cv2.rectangle(frame, (clip_w - 300, 8), (clip_w - 8, 44), color, -1)
             cv2.putText(frame, f"{label} -> {motion}", (clip_w - 292, 32), font, 0.55, (20, 20, 20), 2)
         canvas[:clip_h, :clip_w] = frame
-        canvas[clip_h:, :clip_w] = timeline_panel(clip_w, height - clip_h, events, t_win, t, compare)
+        canvas[clip_h:, :clip_w] = timeline_panel(clip_w, height - clip_h, events, t_win, t)
         for k, (name, r) in enumerate(results):
             img = views[k].draw(title(name, args), t, t_win, r["X"], r["Y"], j, r["sim"], args.trail)
             labels = [label for label, g0, g1 in r.get("gestures", []) if g0 <= t <= g1]

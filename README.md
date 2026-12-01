@@ -23,8 +23,7 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── robot_events.py           # Task 3: event detection and robot motions
 │   ├── robot_facing.py           # Task 3: facing layer (turning around to drive nose first)
 │   ├── compare_events.py         # Task 3: run with / without Task 3, report + comparison video
-│   ├── scout_follower.py         # Task 2: trajectory follower (used by the player and the execution check)
-│   └── scout_player.py           # Task 2: drives the Scout Mini along robot_world.csv (ROS 1)
+│   └── scout_follower.py         # Task 2: trajectory follower (execution check; reference for the robot side)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
 ├── data/                         # not tracked: put tomAndJerry.mp4 here
 └── outputs/                      # not tracked: tracking results and robot paths
@@ -152,24 +151,23 @@ Outputs in `outputs/full/floor_variants/`:
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
 `--no-slip-filter`, `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
 
-### Running it on the Scout Mini
+### The robot plan: `robot_world.csv`
 
-Copy `scout_follower.py`, `scout_player.py` and a `robot_world.csv` to the robot (ROS 1 with `scout_ros`):
+The result for the robot side, one row every 0.04 s (25 Hz):
 
-```bash
-rosrun scout_bringup bringup_can2usb.bash   # first time ever: rosrun scout_bringup setup_can2usb.bash
-roslaunch scout_bringup scout_mini_robot_base.launch
-python3 scout_player.py robot_world.csv --measure-lead   # once: prints the robot's reaction time
-python3 scout_player.py robot_world.csv --lead 0.27      # --dry-run: test without ROS
-```
+| Column | Meaning |
+|---|---|
+| `time_s` | time in the video (e.g. 340.00 to 400.00), to sync with the clip |
+| `x_m`, `y_m` | where the robot's centre should be on the stage (m) |
+| `heading_rad` | where its nose points (0 = audience's right, pi/2 = towards the screen) |
+| `v_ms` | speed along the nose (negative = backwards, m/s) |
+| `w_rads` | turn rate (positive = counter-clockwise seen from above, rad/s) |
 
-The player checks the file, says where to place the robot (start: stage centre, facing the audience's right),
-counts down after Enter (start the video at GO), follows the trajectory with odometry corrections and stops at the
-end, on Ctrl+C, if `/odom` goes silent or if the robot leaves the stage. `--lead` compensates the robot's reaction
-time (`--measure-lead` drives about 0.4 m forwards and backwards to measure it). Wheel odometry is fine for about
-a minute; for longer runs use a gyro (`--imu-topic /camera/imu --imu-axis -y` for a forward-facing RealSense
-D435i), which keeps the simulated error within about 5 cm over the whole clip. Every run is logged to
-`player_log.csv` (plan, estimated pose, commands).
+Stage coordinates: x from the audience's left (0) to right (3 m), y from the audience (0) to the screen (2 m). The
+first row is the start pose at rest (by default the stage centre, nose to the audience's right). `v_ms` / `w_rads`
+can be sent as velocity commands (e.g. ROS `/cmd_vel` `linear.x` / `angular.z`), but without corrections the robot
+drifts; better track `x_m`, `y_m`, `heading_rad` with the measured pose, as `scout_follower.py` does. The plan stays
+within the Scout Mini limits used here (1 m/s, 1.5 m/s^2, 2 rad/s, 8 rad/s^2 for short gestures).
 
 ## Task 3: facing and events
 
@@ -179,9 +177,11 @@ Task 3 changes HOW the robot moves, never WHERE: the robot stays on Jerry's path
 backwards. It turns around (180°, about 2.2 s) where it can: while standing or slow (the turn may start while it
 still brakes and end while it speeds up again) and between scenes, where the repositioning move becomes a curve.
 During a turn it covers the same displacement as the plan, so it ends up on Jerry's path (at most a few cm of curve
-while Jerry is visible). It faces the way it will mostly move until the next chance. On 340–400 s it drives nose
-first 70–84 % of the time instead of 50 %, on the whole clip 63 % (Jerry changes direction too often to turn every
-time). The 180° turns need a gyro on the real robot (`scout_player.py --imu-topic`): wheel odometry misjudges them.
+while Jerry is visible). The turns are planned over the whole clip, per movement run: it turns before a run where
+there is a pause long enough (the turn may overlap the slow start and end of the neighbouring movements), early in
+the pause so that it already faces the next movement while it waits, choosing the turns that minimise the time it
+faces away from where it goes next. On 340–400 s it drives nose first 78–87 % of the time instead of 50 %, on the
+whole clip 71–74 % (the rest are quick direction changes without time to turn). The 180° turns need a gyro on the real robot for the heading: wheel odometry misjudges them.
 
 **Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
 
@@ -192,7 +192,7 @@ time). The 180° turns need a gyro on the real robot (`scout_player.py --imu-top
 | gesturing | he stands while his body moves (talking, teasing) | fidget: wiggles on the spot for as long as he gestures |
 
 Turns on the spot are symmetric and only happen while the robot stands; the startle twist may use 8 rad/s² and
-sneaking steps 1.5 m/s² (the player allows both). With a gyro, the simulated real robot stays within 5–7 cm of the
+sneaking steps 1.5 m/s². With a gyro, the simulated real robot stays within 5–7 cm of the
 plan and on the stage (1-minute clip and whole clip).
 
 ```bash
@@ -202,5 +202,4 @@ python tracking/compare_events.py --events startle sneak       # only some event
 
 Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
 scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the four stage views:
-plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv` for
-`scout_player.py`).
+plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).

@@ -63,14 +63,14 @@ def add_robot_args(p):
     add_arg(p, "--align-rate", type=float, default=0.25,
             help="turn rate (rad/s) for re-aligning parallel to the screen while (almost) standing still")
     add_arg(p, "--lead", type=float, default=0.25,
-            help="look-ahead of the follower in seconds (compensates the robot's command latency)")
+            help="look-ahead of the simulated follower in seconds (compensates the robot's command latency)")
     add_arg(p, "--exec-runs", type=int, default=20,
             help="random runs of the execution check on an imperfect simulated Scout Mini (0 = skip)")
     add_arg(p, "--drift-margin", type=float, default=0.15,
             help="extra distance (m) the plan keeps from the stage edge, for odometry drift on the real robot")
     add_arg(p, "--exec-heading", default="odom", choices=["odom", "gyro"],
             help="heading source of the simulated robot in the execution check: wheel odometry only (default, "
-                 "worst case) or a gyro (scout_player.py --imu-topic)")
+                 "worst case) or a gyro on the robot")
 
 
 # ---------- Planning ----------
@@ -331,22 +331,21 @@ def exec_metrics(sim, args):
     }
 
 
-def run_plant(traj, args, p, closed_loop, rng, dt=0.02):
+def run_plant(traj, args, p, rng, dt=0.02):
     """
     Drive `traj` with the follower on an imperfect Scout Mini: command latency, first-order motor lag, a deadzone
     for crawling commands, wheel slip while turning (slip, asymmetric left/right), a speed calibration error and
     heading noise. The follower only sees wheel odometry, which does not notice slip or the calibration error;
     with p["heading"] == "gyro" its heading comes from a gyro instead (true heading + a slowly drifting bias),
-    like scout_player.py --imu-topic. Returns the true pose arrays at the trajectory's times.
+    as with a gyro on the robot. Returns the true pose arrays at the trajectory's times.
     """
     gyro = p.get("heading", "odom") == "gyro"
     bias = 0.0
-    # The follower may accelerate as much as the short Task 3 gestures do (--gesture-accel / --gesture-alpha), like
-    # scout_player.py
+    # The follower may accelerate as much as the short Task 3 gestures do (--gesture-accel / --gesture-alpha)
     a_max = max(args.a_max, getattr(args, "gesture_accel", args.a_max))
     alpha_max = max(args.alpha_max, getattr(args, "gesture_alpha", args.alpha_max))
     follower = Follower(traj, v_max=args.v_max, w_max=args.w_max, a_max=a_max, alpha_max=alpha_max,
-                        lead=args.lead, closed_loop=closed_loop)
+                        lead=args.lead)
     queue = deque([(0.0, 0.0)] * max(0, int(round(p["latency"] / dt))))
     x0, y0, th0 = traj.start_pose
     true = [x0, y0, th0]
@@ -378,10 +377,10 @@ def run_plant(traj, args, p, closed_loop, rng, dt=0.02):
     return out
 
 
-def execution_check(sim, args, runs=None, closed_loop=True, seed=0):
+def execution_check(sim, args, runs=None, seed=0):
     """
     Monte Carlo test of how the trajectory would come out on a real Scout Mini (see run_plant), with the same
-    follower as scout_player.py. Returns a dict of scores (cm, %, s), or {} if skipped.
+    follower of scout_follower.py. Returns a dict of scores (cm, %, s), or {} if skipped.
     """
     runs = args.exec_runs if runs is None else runs
     if runs <= 0:
@@ -394,7 +393,7 @@ def execution_check(sim, args, runs=None, closed_loop=True, seed=0):
         p = {"latency": rng.uniform(0.05, 0.2), "tau": rng.uniform(0.08, 0.2), "slip": rng.uniform(0.75, 1.0),
              "asym": rng.uniform(-0.05, 0.05), "scale": rng.uniform(0.97, 1.03), "deadzone": 0.02, "noise": 0.02,
              "heading": args.exec_heading}
-        pose = run_plant(traj, args, p, closed_loop, rng)
+        pose = run_plant(traj, args, p, rng)
         err = np.hypot(pose[:, 0] - sim["x"], pose[:, 1] - sim["y"])
         rms.append(np.sqrt(np.mean(err ** 2)))
         worst.append(err.max())

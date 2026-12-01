@@ -1,11 +1,9 @@
 """
 Trajectory follower for the Scout Mini (numpy only, no ROS).
 
-Used twice, so that what is tested is exactly what drives the robot:
-  - scout_player.py runs it on the robot (pose from /odom, commands to /cmd_vel)
-  - floor_robot.execution_check runs it against a simulated, imperfect Scout Mini
-
-The follower replays a robot_<mode>.csv (time_s, x_m, y_m, heading_rad, v_ms, w_rads) as feed-forward and adds
+floor_robot.execution_check runs it against a simulated, imperfect Scout Mini to test that a robot plan can be
+driven. It is also a reference for whoever maps the plan to the real robot: a follower like this one replays a
+robot_<mode>.csv (time_s, x_m, y_m, heading_rad, v_ms, w_rads) as feed-forward and adds
 small corrections from the measured pose:
   - behind / ahead of the planned point: drive a bit faster / slower
   - off to the side or pointing the wrong way: steer a bit (only while moving, never on the spot)
@@ -15,7 +13,6 @@ small corrections from the measured pose:
     either at least `v_min` (the motors really move) or nothing
   - speed, turn rate, acceleration and angular acceleration stay within the limits
 """
-import csv
 import math
 
 import numpy as np
@@ -40,21 +37,6 @@ class Trajectory:
         self.v = np.asarray(v, float)
         self.w = np.asarray(w, float)
 
-    @classmethod
-    def load(cls, path, start=None, end=None):
-        with open(path) as f:
-            rows = [[float(v) for v in r] for r in list(csv.reader(f))[1:]]
-        a = np.array(rows)
-        keep = np.ones(len(a), dtype=bool)
-        if start is not None:
-            keep &= a[:, 0] >= start
-        if end is not None:
-            keep &= a[:, 0] <= end
-        a = a[keep]
-        if len(a) < 2:
-            raise ValueError(f"no trajectory rows in {path} for the selected time range")
-        return cls(*a.T[:6])
-
     @property
     def start_pose(self):
         return self.x[0], self.y[0], self.th[0]
@@ -74,13 +56,12 @@ class Trajectory:
 
 class Follower:
     def __init__(self, traj, v_max=1.0, w_max=2.0, a_max=1.0, alpha_max=4.0, lead=0.12, k_fwd=1.5, k_lat=4.0,
-                 k_th=3.0, deadband=0.015, v_min=0.03, turn_speed=0.1, closed_loop=True):
+                 k_th=3.0, deadband=0.015, v_min=0.03, turn_speed=0.1):
         self.traj = traj
         self.v_max, self.w_max, self.a_max, self.alpha_max = v_max, w_max, a_max, alpha_max
         self.lead = lead
         self.k_fwd, self.k_lat, self.k_th = k_fwd, k_lat, k_th
         self.deadband, self.v_min, self.turn_speed = deadband, v_min, turn_speed
-        self.closed_loop = closed_loop
         self.v = self.w = 0.0
 
     def command(self, t, pose, dt):
@@ -89,7 +70,7 @@ class Follower:
         # with where the robot should be now
         _, _, _, v_r, w_r = self.traj.at(t + self.lead)
         v, w = v_r, w_r
-        if self.closed_loop and pose is not None:
+        if pose is not None:
             x_r, y_r, th_r, _, _ = self.traj.at(t)
             x, y, th = pose
             ex, ey = x_r - x, y_r - y

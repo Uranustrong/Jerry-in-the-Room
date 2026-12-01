@@ -697,13 +697,7 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
         if np.isfinite(c) and c > best_c:
             best_lag, best_c = lag, c
     lo, hi = workspace(args)
-    outside = ((sim["x"] < lo[0] - 0.02) | (sim["x"] > hi[0] + 0.02) |
-               (sim["y"] < lo[1] - 0.02) | (sim["y"] > hi[1] + 0.02))
     rotating = (np.abs(sim["v"]) < 0.05) & (np.abs(sim["w"]) > 0.3)
-    s = np.sign(np.where(np.abs(rob_vx) > 0.05, rob_vx, 0.0))
-    s = s[s != 0]
-    reversals = int(np.sum(s[1:] != s[:-1])) if len(s) > 1 else 0
-    duration = t_win[-1] - t_win[0]
     # Robot speed while Jerry barely moves (independent of the standing-still detection)
     jerry_still = valid & (np.abs(vx_ref) < 0.5)
     still_speed = float(np.mean(np.abs(rob_vx[jerry_still])) * 100) if jerry_still.any() else float("nan")
@@ -717,9 +711,7 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
         "lag_s": round(best_lag / feat["meta"]["fps"], 3),
         "robot_speed_jerry_still_cms": round(still_speed, 1),
         "robot_max_speed_ms": round(float(np.max(np.abs(sim["v"]))), 2),
-        "lateral_reversals_per_min": round(reversals / max(duration, 1e-6) * 60, 1),
         "turning_in_place_pct": round(float(rotating.mean() * 100), 1),
-        "outside_workspace_pct": round(float(outside.mean() * 100), 2),
         "stage_width_used_pct": round(width_used, 1),
         "at_side_wall_pct": round(at_wall, 1),
     }
@@ -731,7 +723,6 @@ SCORE_HELP = {
     "lateral_velocity_corr": "correlation of Jerry's and the robot's sideways velocity (1 = perfect)",
     "lag_s": "delay of the robot behind Jerry (0 = in sync)",
     "robot_speed_jerry_still_cms": "average sideways speed of the robot while Jerry barely moves (lower = calmer)",
-    "lateral_reversals_per_min": "left/right direction changes of the robot per minute (lower = calmer)",
     "turning_in_place_pct": "time the robot spends turning on the spot",
     "stage_width_used_pct": "share of the usable stage width the robot visits (higher = more of the stage used)",
     "at_side_wall_pct": "time the robot spends within 10 cm of a side limit (lower = more room to move)",

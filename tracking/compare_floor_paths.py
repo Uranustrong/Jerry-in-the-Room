@@ -4,7 +4,7 @@ Run both Task 2 variants (center, planned) on the same clip (or time range) and 
 Each variant turns Jerry's tracked movement into a reference path on the stage (3 x 2 m by default) and a Scout Mini
 trajectory (floor_robot.py). Both are scored the same way: how well they match Jerry (floor_common.evaluate), how
 easy they are to drive and how they would come out on a real, imperfect Scout Mini (floor_robot.exec_metrics and
-execution_check, with the same follower as scout_player.py).
+execution_check, with the follower of scout_follower.py).
 
 Output in <in>/floor_variants/:
   comparison_<mode>.md    score tables (and per variant: <variant>/path_*.csv, robot_*.csv, scores_*.json)
