@@ -11,8 +11,9 @@ when only Tom is there. A few whole shots are kept out of training (validation) 
 
 Steps (from the project root):
   python tracking/yolo_jerry.py dataset     # -> outputs/yolo/dataset/ (images are hard links to the frames)
-  python tracking/yolo_jerry.py train       # -> outputs/yolo/jerry_yolo.pt (GPU: ~15 min; CPU: many hours)
+  python tracking/yolo_jerry.py train       # -> models/jerry_yolo.pt (GPU: ~15 min; CPU: many hours)
   python tracking/yolo_jerry.py detect      # -> outputs/full/yolo_boxes.csv (frame, time_s, shot, conf, box)
+The trained model is in the repo (models/jerry_yolo.pt), so dataset / train are only needed to retrain it.
 Then: python tracking/track_full.py --no-annotate --yolo
 """
 import argparse
@@ -109,6 +110,7 @@ def cmd_train(args):
                 device=args.device, workers=args.workers, patience=args.patience, project=str(project),
                 name="train", exist_ok=True, seed=0, plots=True, cache="ram")
     best = project / "train" / "weights" / "best.pt"
+    Path(args.model).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(best, args.model)
     print(f"Best weights -> {args.model}")
 
@@ -146,7 +148,8 @@ def main():
     p.add_argument("step", choices=["dataset", "train", "detect"])
     p.add_argument("--out", default=str(ROOT / "outputs" / "full"), help="track_full.py output folder")
     p.add_argument("--dataset", default=str(ROOT / "outputs" / "yolo" / "dataset"))
-    p.add_argument("--model", default=str(ROOT / "outputs" / "yolo" / "jerry_yolo.pt"), help="trained weights")
+    p.add_argument("--model", default=str(ROOT / "models" / "jerry_yolo.pt"),
+                   help="trained weights (in the repo; train overwrites them)")
     p.add_argument("--val-shots", type=int, nargs="*", default=[10, 13, 22, 29, 36, 44],
                    help="shots kept out of training to check the detector on unseen shots")
     p.add_argument("--min-blob", type=float, default=0.9, help="min share of the mask in its largest piece")

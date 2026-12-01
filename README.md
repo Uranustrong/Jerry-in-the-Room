@@ -125,18 +125,22 @@ All steps from the saved clicks in one go (best on a GPU, e.g. Google Colab; abo
 
 ```bash
 pip install ultralytics
-python tracking/run_task1.py --fresh    # SAM2 -> YOLO dataset / train / detect -> repair -> outputs/yolo/quality.md
+python tracking/run_task1.py --fresh              # SAM2 -> YOLO detect -> repair -> outputs/yolo/quality.md
+python tracking/run_task1.py --fresh --retrain    # also retrain YOLO on the new SAM2 masks
 ```
+
+The trained YOLO model is in the repo (`models/jerry_yolo.pt`, 5 MB), so nobody has to retrain it; retraining is
+worth it only after many new clicks (its labels, the SAM2 masks, are then better).
 
 The same steps one by one:
 
 ```bash
 python tracking/track_full.py --no-annotate
 python tracking/yolo_jerry.py dataset   # labels from the SAM2 masks -> outputs/yolo/dataset/
-python tracking/yolo_jerry.py train     # -> outputs/yolo/jerry_yolo.pt (CPU: hours; --device 0 on a GPU: minutes)
+python tracking/yolo_jerry.py train     # -> models/jerry_yolo.pt (GPU: ~15 min; CPU: many hours)
 python tracking/yolo_jerry.py detect    # -> outputs/full/yolo_boxes.csv
 python tracking/track_full.py --no-annotate --yolo
-python tracking/tracking_quality.py outputs/yolo/before/jerry_full.csv outputs/full/jerry_full.csv --names before after
+python tracking/tracking_quality.py outputs/yolo/sam2_only/jerry_full.csv outputs/full/jerry_full.csv --names sam2 yolo
 ```
 
 - `dataset` leaves out frames that look wrong: glitches (jumps, size jumps, flicker) and their neighbours, masks in

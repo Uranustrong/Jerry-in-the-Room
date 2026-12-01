@@ -3,6 +3,8 @@ data/
 outputs/
 *.mp4
 *.pt
+# ...except the small YOLO model trained for Task 1 (5 MB), so it does not have to be retrained
+!models/jerry_yolo.pt
 
 # LaTeX build output
 build/
