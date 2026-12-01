@@ -1,7 +1,8 @@
 # Jerry in the Room
 
 Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Jerry clip on a stage.
-- **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2).
+- **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2), checked
+  by a YOLO detector trained on this video.
 - **Task 2:** turn his movement into a path a Scout Mini can drive on the stage.
 - **Task 3:** let the robot face the way Jerry runs, and detect events in his movement (startle, sneaking,
   gesturing) that change how the robot moves.
@@ -13,7 +14,11 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 ├── proposal.tex                  # project proposal (build with latexmk -xelatex)
 ├── tracking/
 │   ├── track_jerry.py            # Task 1: SAM2 tracking of one short clip
-│   ├── track_full.py             # Task 1: SAM2 tracking of a whole video, shot by shot
+│   ├── track_full.py             # Task 1: SAM2 tracking of a whole video, shot by shot (+ YOLO check: --yolo)
+│   ├── yolo_jerry.py             # Task 1: YOLO training set from the SAM2 masks, training, detection
+│   ├── run_task1.py              # Task 1: the whole pipeline from the saved clicks in one go
+│   ├── jerry_masks.py            # Task 1: shared mask / box / glitch helpers
+│   ├── tracking_quality.py       # Task 1: compare tracking results (glitches, agreement with YOLO)
 │   ├── check_sam2.py             # sanity check that SAM2 + checkpoint load
 │   ├── floor_path_center.py      # Task 2: robot path, back to the centre between scenes
 │   ├── floor_path_planned.py     # Task 2: robot path, planned starting points between scenes
@@ -24,6 +29,7 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── robot_facing.py           # Task 3: facing layer (turning around to drive nose first)
 │   ├── compare_events.py         # Task 3: run with / without Task 3, report + comparison video
 │   └── scout_follower.py         # Task 2: trajectory follower (execution check; reference for the robot side)
+├── models/jerry_yolo.pt          # Task 1: the trained YOLO model (5 MB)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
 ├── data/                         # not tracked: put tomAndJerry.mp4 here
 └── outputs/                      # not tracked: tracking results and robot paths
@@ -42,7 +48,7 @@ conda create -n roboticsFinal python=3.11 -y
 conda activate roboticsFinal
 pip install torch torchvision          # see pytorch.org for your platform
 pip install -e sam2
-pip install opencv-python matplotlib
+pip install opencv-python matplotlib ultralytics
 
 # 3. SAM2 checkpoints (~1.5 GB, not tracked)
 cd sam2/checkpoints && ./download_ckpts.sh && cd ../..
@@ -103,6 +109,9 @@ reuses clicks from another output folder of the same video.
   keep them. A shot is re-tracked only if its marks changed, and Esc keeps the old answer.
 - `--redo-skipped`: re-click every shot currently marked as skip
 - `--no-annotate`: open no click windows; track and render only what is annotated so far
+- `--annotate-only`: only click and save the clicks, track later (e.g. on a GPU) with `--no-annotate`
+- `--yolo`: check the tracking with YOLO (see below)
+- A frame with only right clicks means "Jerry is not in this frame" (where SAM2 slid onto Tom or an object).
 
 Notes:
 
@@ -115,58 +124,24 @@ Notes:
 - Other options: `--model small|base_plus|large`, `--prompt-frame N`, `--video`, `--out`, `--ckpt-dir`.
 - The video is matched by file name only, so an output folder made on another computer keeps its frames and clicks.
 
-### Repairing the tracking with YOLO
+### YOLO check
 
-SAM2 follows Jerry from frame to frame, so once it loses him (fast motion, Jerry leaving and coming back) it stays
-wrong or grabs something else. A YOLO detector looks at every frame on its own and gives SAM2 a fresh box there.
-No YOLO model knows Jerry, so it is trained on this video, with the SAM2 masks as labels:
-
-All steps from the saved clicks in one go (best on a GPU, e.g. Google Colab; about 30-40 min there):
+A YOLO detector trained on this video (`models/jerry_yolo.pt`) checks the SAM2 tracking: where SAM2 slid onto
+something else, it is corrected or the wrong mask is removed. Your clicks always win.
 
 ```bash
-pip install ultralytics
-python tracking/run_task1.py --fresh              # SAM2 -> YOLO detect -> repair -> outputs/yolo/quality.md
-python tracking/run_task1.py --fresh --retrain    # also retrain YOLO on the new SAM2 masks
+python tracking/run_task1.py --fresh              # whole Task 1 from the saved clicks (GPU recommended, ~30 min)
+python tracking/run_task1.py --fresh --retrain    # also retrain YOLO (only after many new clicks)
 ```
 
-The trained YOLO model is in the repo (`models/jerry_yolo.pt`, 5 MB), so nobody has to retrain it; retraining is
-worth it only after many new clicks (its labels, the SAM2 masks, are then better).
-
-The same steps one by one:
-
-```bash
-python tracking/track_full.py --no-annotate
-python tracking/yolo_jerry.py dataset   # labels from the SAM2 masks -> outputs/yolo/dataset/
-python tracking/yolo_jerry.py train     # -> models/jerry_yolo.pt (GPU: ~15 min; CPU: many hours)
-python tracking/yolo_jerry.py detect    # -> outputs/full/yolo_boxes.csv
-python tracking/track_full.py --no-annotate --yolo
-python tracking/tracking_quality.py outputs/yolo/sam2_only/jerry_full.csv outputs/full/jerry_full.csv --names sam2 yolo
-```
-
-- `dataset` leaves out frames that look wrong: glitches (jumps, size jumps, flicker) and their neighbours, masks in
-  pieces, and stretches without a click (after Jerry was gone, SAM2 sometimes picks up something else, e.g. a
-  lamp). Frames of skipped shots are the negatives ("no Jerry"). Shots 10, 13, 22, 29, 36, 44 are kept out of
-  training to check the detector on unseen shots.
-- `--yolo` compares each clicked shot with the detections, and YOLO only corrects, it never adds a Jerry:
-  - inside a stretch of mask that contains a click, where a confident YOLO box (conf >= `--yolo-conf`, confirmed
-    by a neighbouring frame) and the mask disagree (SAM2 slid onto something else or grew too big), the box becomes
-    a SAM2 prompt and the shot is tracked again (up to `--yolo-rounds` times)
-  - mask stretches without a click or prompt that YOLO does not confirm are dropped (SAM2 picked up a lamp, Tom, ...)
-  - YOLO detections where the tracking has no Jerry are only listed (its false detections there were motion streaks,
-    the sofa and the MGM lion), as are skipped shots where YOLO sees Jerry; check them with `--redo`
-  Your clicks always win. The box prompts are saved in `yolo_prompts.json`.
-- SAM2 is slow on a CPU (about 8 s per frame); the repair is faster on a GPU (e.g. Google Colab).
-- Result on this video (`tracking_quality.py`): glitch frames 294 -> 194, flicker 34 -> 3, about 150 frames of wrong
-  masks removed (lamp, table leg, Tom, smoke, sofa), shots 20 and 40 re-tracked where SAM2 had slid off Jerry.
-- The output files are the same as before (`masks/`, `jerry_full.csv`, `jerry_full.mp4`), so Tasks 2 and 3 work
-  unchanged; delete `outputs/full/floor_variants/cache_*.npz` so they pick up the new tracking.
+The output files stay the same (`masks/`, `jerry_full.csv`, `jerry_full.mp4`).
 
 ## Task 2: Jerry's movement on the stage
 
 Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a path for a Scout Mini on a
 3 m wide x 2 m deep stage:
 1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
-   Every Task 1 mask counts as Jerry (wrong masks are removed in Task 1, see the YOLO repair), and standing-still
+   Every Task 1 mask counts as Jerry (wrong masks are removed in Task 1, see the YOLO check), and standing-still
    phases (talking, gesturing) are detected.
 2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
    copies Jerry's movement: no lag, stands still when he does. The plan is made for a real Scout Mini:
@@ -194,7 +169,8 @@ python tracking/floor_path_planned.py --start 340 --end 400    # one variant, wi
 
 Outputs in `outputs/full/floor_variants/`:
 - `comparison_world.md` and `.mp4`: score tables (matching Jerry, driving it) and comparison video
-- per variant: `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json`, `floor_world.mp4`
+- per variant (`center/`, `planned/`): `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz),
+  `scores_world.json`; the single-variant scripts also write `floor_world.mp4`
 
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
 `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
@@ -228,8 +204,8 @@ During a turn it covers the same displacement as the plan, so it ends up on Jerr
 while Jerry is visible). The turns are planned over the whole clip, per movement run: it turns before a run where
 there is a pause long enough (the turn may overlap the slow start and end of the neighbouring movements), early in
 the pause so that it already faces the next movement while it waits, choosing the turns that minimise the time it
-faces away from where it goes next. On 340–400 s it drives nose first 78–87 % of the time instead of 50 %, on the
-whole clip 71–74 % (the rest are quick direction changes without time to turn). The 180° turns need a gyro on the real robot for the heading: wheel odometry misjudges them.
+faces away from where it goes next. On the whole clip it drives nose first about 65 % of the time instead of 50 %
+(the rest are quick direction changes without time to turn). The 180° turns need a gyro on the real robot for the heading: wheel odometry misjudges them.
 
 **Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
 
@@ -240,8 +216,8 @@ whole clip 71–74 % (the rest are quick direction changes without time to turn)
 | gesturing | he stands while his body moves (talking, teasing) | fidget: wiggles on the spot for as long as he gestures |
 
 Turns on the spot are symmetric and only happen while the robot stands; the startle twist may use 8 rad/s² and
-sneaking steps 1.5 m/s². With a gyro, the simulated real robot stays within 5–7 cm of the
-plan and on the stage (1-minute clip and whole clip).
+sneaking steps 1.5 m/s². With a gyro, the simulated real robot stays within about 7–8 cm of the
+plan and on the stage (whole clip).
 
 ```bash
 python tracking/compare_events.py --start 340 --end 400        # back to center / planned, without and with Task 3
