@@ -12,6 +12,7 @@ Output in <in>/floor_variants/:
   events_<mode>.mp4       the clip with the current event, an event timeline, and the stage views: plain Task 2
                           (top) and with Task 3 (bottom); the gesture or turn the robot performs is shown in each view
   center_events/, planned_events/   path_*.csv, robot_*.csv (the robot plan), scores_*.json
+With --no-facing the names get "_nofacing" (events_nofacing_<mode>.*, *_events_nofacing/), so both versions coexist.
 
 Usage (from the project root):
   python tracking/compare_events.py --start 340 --end 400
@@ -162,15 +163,17 @@ def main():
             check_args.exec_heading = "gyro"  # the facing turns need a gyro on the real robot
         r["scores"].update(fr.execution_check(r["sim"], check_args))
         if with_events:
-            fc.write_outputs(inp / "floor_variants" / name, name, feat, meas, win, r, r["sim"], r["scores"], args)
+            folder = name if args.facing else name + "_nofacing"
+            fc.write_outputs(inp / "floor_variants" / folder, folder, feat, meas, win, r, r["sim"], r["scores"], args)
         results.append((name, r))
     out_dir = inp / "floor_variants"
-    (out_dir / f"events_{args.mode}.json").write_text(json.dumps(events, indent=1))
-    report = out_dir / f"events_{args.mode}.md"
+    stem = "events" if args.facing else "events_nofacing"
+    (out_dir / f"{stem}_{args.mode}.json").write_text(json.dumps(events, indent=1))
+    report = out_dir / f"{stem}_{args.mode}.md"
     write_report(report, events, [(name, r["scores"]) for name, r in results], args)
     print(report.read_text())
     if not args.no_video:
-        video = out_dir / f"events_{args.mode}.mp4"
+        video = out_dir / f"{stem}_{args.mode}.mp4"
         print("Rendering video ...")
         render(video, inp, feat, meas, win, results, events, args)
         print(f"Wrote {video}")
