@@ -121,8 +121,17 @@ SAM2 follows Jerry from frame to frame, so once it loses him (fast motion, Jerry
 wrong or grabs something else. A YOLO detector looks at every frame on its own and gives SAM2 a fresh box there.
 No YOLO model knows Jerry, so it is trained on this video, with the SAM2 masks as labels:
 
+All steps from the saved clicks in one go (best on a GPU, e.g. Google Colab; about 30-40 min there):
+
 ```bash
 pip install ultralytics
+python tracking/run_task1.py --fresh    # SAM2 -> YOLO dataset / train / detect -> repair -> outputs/yolo/quality.md
+```
+
+The same steps one by one:
+
+```bash
+python tracking/track_full.py --no-annotate
 python tracking/yolo_jerry.py dataset   # labels from the SAM2 masks -> outputs/yolo/dataset/
 python tracking/yolo_jerry.py train     # -> outputs/yolo/jerry_yolo.pt (CPU: hours; --device 0 on a GPU: minutes)
 python tracking/yolo_jerry.py detect    # -> outputs/full/yolo_boxes.csv

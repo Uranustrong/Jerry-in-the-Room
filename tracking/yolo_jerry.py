@@ -11,7 +11,7 @@ when only Tom is there. A few whole shots are kept out of training (validation) 
 
 Steps (from the project root):
   python tracking/yolo_jerry.py dataset     # -> outputs/yolo/dataset/ (images are hard links to the frames)
-  python tracking/yolo_jerry.py train       # -> outputs/yolo/jerry_yolo.pt (CPU: a few hours; GPU: minutes)
+  python tracking/yolo_jerry.py train       # -> outputs/yolo/jerry_yolo.pt (GPU: ~15 min; CPU: many hours)
   python tracking/yolo_jerry.py detect      # -> outputs/full/yolo_boxes.csv (frame, time_s, shot, conf, box)
 Then: python tracking/track_full.py --no-annotate --yolo
 """
@@ -151,18 +151,21 @@ def main():
                    help="shots kept out of training to check the detector on unseen shots")
     p.add_argument("--min-blob", type=float, default=0.9, help="min share of the mask in its largest piece")
     p.add_argument("--min-area", type=float, default=30, help="min mask area (pixels)")
-    p.add_argument("--pos-step", type=int, default=2,
-                   help="use every n-th labelled frame (neighbouring frames are nearly the same; faster training)")
-    p.add_argument("--neg-step", type=int, default=5, help="use every n-th frame of the skipped shots as negative")
+    p.add_argument("--pos-step", type=int, default=1,
+                   help="use every n-th labelled frame (2 = half the frames: faster training on a CPU)")
+    p.add_argument("--neg-step", type=int, default=3, help="use every n-th frame of the skipped shots as negative")
     p.add_argument("--weights", default="yolo11n.pt", help="pretrained weights to start from")
-    p.add_argument("--epochs", type=int, default=40)
-    p.add_argument("--patience", type=int, default=10, help="stop if validation does not improve for this many epochs")
-    p.add_argument("--imgsz", type=int, default=512, help="network input size (frames are 640 x 360)")
+    p.add_argument("--epochs", type=int, default=80)
+    p.add_argument("--patience", type=int, default=20, help="stop if validation does not improve for this many epochs")
+    p.add_argument("--imgsz", type=int, default=640, help="network input size (frames are 640 x 360)")
     p.add_argument("--batch", type=int, default=16)
     p.add_argument("--workers", type=int, default=4)
-    p.add_argument("--device", default="cpu", help="cpu, or 0 for the first CUDA GPU")
+    p.add_argument("--device", default=None, help="cpu, or 0 for the first CUDA GPU (default: the GPU if there is one)")
     p.add_argument("--conf", type=float, default=0.1, help="detect: lowest confidence written")
     args = p.parse_args()
+    if args.device is None:
+        import torch
+        args.device = "0" if torch.cuda.is_available() else "cpu"
     {"dataset": cmd_dataset, "train": cmd_train, "detect": cmd_detect}[args.step](args)
 
 
