@@ -280,9 +280,9 @@ def main():
     p.add_argument("--fence", type=float, default=0.0,
                    help="how far (m) the estimated footprint may cross the stage edge before stopping")
     p.add_argument("--v-max", type=float, default=1.0)
-    p.add_argument("--a-max", type=float, default=1.0)
+    p.add_argument("--a-max", type=float, default=1.5, help="acceleration limit (Task 3 gestures use up to 1.5 m/s^2)")
     p.add_argument("--w-max", type=float, default=2.0)
-    p.add_argument("--alpha-max", type=float, default=4.0)
+    p.add_argument("--alpha-max", type=float, default=8.0, help="angular acceleration limit (Task 3 gestures use up to 8)")
     p.add_argument("--watchdog", type=float, default=0.3, help="stop if /odom is silent this long (s)")
     p.add_argument("--countdown", type=int, default=3, help="seconds of countdown after Enter")
     p.add_argument("--imu-topic", default=None, help="sensor_msgs/Imu topic for the heading (e.g. /camera/imu)")

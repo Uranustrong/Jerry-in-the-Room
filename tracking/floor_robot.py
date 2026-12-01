@@ -145,8 +145,11 @@ def plan_scenes(feat, meas, win, args, strategy, start_rule):
         workspace with a soft limit around the centre (the robot slows down near a wall instead of stopping dead)
     `start_rule(kind, prev, box_lo, box_hi, j0, avail, ctx)` returns (target, peak_speed) for the move before a
     block, where avail is the time the move may take; the target is then slope-limited and the move is timed here.
+    If args has a `velocity_hook(a0, a1, VX, k)` (Task 3 events, robot_events.py), it may reshape each block's
+    sideways velocity (window frames a0..a1, m/s) before the path is built from it.
     Returns (X, Y, k, counts).
     """
+    velocity_hook = getattr(args, "velocity_hook", None)
     s = fc.smooth_measurements(feat, meas, args)
     fps = float(feat["meta"]["fps"])
     dt = 1.0 / fps
@@ -186,7 +189,9 @@ def plan_scenes(feat, meas, win, args, strategy, start_rule):
         pad1 = min(ramp, free_after // 3) if abs(k * np.nan_to_num(vx[j1])) > 0.05 else 0
         a0, a1 = j0 - pad0, j1 + pad1
         VX = robot_velocity(k * np.nan_to_num(vx[a0:a1 + 1]), v_lim, max_step, args.min_speed, args.smooth * fps)
-        VY = depth_as_diagonals(VX, k * np.nan_to_num(vz[a0:a1 + 1]), dt, tan_max, args.min_run, args.min_depth)
+        if velocity_hook is not None:
+            VX = velocity_hook(a0, a1, VX, k)
+        VY =depth_as_diagonals(VX, k * np.nan_to_num(vz[a0:a1 + 1]), dt, tan_max, args.min_run, args.min_depth)
         path = np.column_stack([np.concatenate([[0.0], np.cumsum(VX[:-1]) * dt]),
                                 np.concatenate([[0.0], np.cumsum(VY[:-1]) * dt])])
         if strategy == "planned":
@@ -229,14 +234,16 @@ def plan_scenes(feat, meas, win, args, strategy, start_rule):
 # ---------- Robot trajectory ----------
 
 def generate_trajectory(t_ref, X_ref, Y_ref, args, dt=0.02, kp=2.0, k_th=4.0, deadband=0.01, turn_speed=0.15,
-                        ref_smooth=0.08, tail=3.0):
+                        ref_smooth=0.08, tail=3.0, limits=None):
     """
     Trajectory of a skid-steer robot that follows the reference (feed-forward + position feedback) and always faces
     the stage's +X direction within --depth-angle + --heading-margin. Returns a dict of arrays (t, x, y, theta, v,
     w, ref_x, ref_y) at `dt` steps; it runs on past the last frame until the robot stands still (at most `tail`
-    seconds).
+    seconds). `limits(t)` may return per-step (acceleration, jerk) limits instead of --a-max / --jerk-max (short
+    gestures of Task 3 use more).
     """
     t = np.arange(t_ref[0], t_ref[-1] + tail + 1e-9, dt)
+    a_lim, j_lim = limits(t) if limits is not None else (np.full(len(t), args.a_max), np.full(len(t), args.jerk_max))
     rx = fc.gaussian_smooth(np.interp(t, t_ref, X_ref), ref_smooth / dt)
     ry = fc.gaussian_smooth(np.interp(t, t_ref, Y_ref), ref_smooth / dt)
     vx_ff = np.gradient(rx, dt)
@@ -264,11 +271,13 @@ def generate_trajectory(t_ref, X_ref, Y_ref, args, dt=0.02, kp=2.0, k_th=4.0, de
         v_des = np.clip(dx * math.cos(th[k - 1]) + dy * math.sin(th[k - 1]), -args.v_max, args.v_max)
         if abs(v_des) < args.min_speed and abs(vx_ff[k - 1]) < 1e-3 and abs(vy_ff[k - 1]) < 1e-3:
             v_des = 0.0  # the plan stands still: no crawling corrections
-        a_des = np.clip((v_des - v) / dt, -args.a_max, args.a_max)
-        a += np.clip(a_des - a, -args.jerk_max * dt, args.jerk_max * dt)
+        a_des = np.clip((v_des - v) / dt, -a_lim[k], a_lim[k])
+        a += np.clip(a_des - a, -j_lim[k] * dt, j_lim[k] * dt)
         v_new = v + a * dt
         if (v_new - v_des) * (v - v_des) < 0:  # do not overshoot the wanted speed
             v_new, a = v_des, 0.0
+        if abs(v_new) > args.v_max:  # never above the speed limit
+            v_new, a = float(np.clip(v_new, -args.v_max, args.v_max)), 0.0
         th[k] = th[k - 1] + w * dt
         th_mid = 0.5 * (th[k - 1] + th[k])
         px[k] = px[k - 1] + 0.5 * (v + v_new) * math.cos(th_mid) * dt
@@ -332,7 +341,11 @@ def run_plant(traj, args, p, closed_loop, rng, dt=0.02):
     """
     gyro = p.get("heading", "odom") == "gyro"
     bias = 0.0
-    follower = Follower(traj, v_max=args.v_max, w_max=args.w_max, a_max=args.a_max, alpha_max=args.alpha_max,
+    # The follower may accelerate as much as the short Task 3 gestures do (--gesture-accel / --gesture-alpha), like
+    # scout_player.py
+    a_max = max(args.a_max, getattr(args, "gesture_accel", args.a_max))
+    alpha_max = max(args.alpha_max, getattr(args, "gesture_alpha", args.alpha_max))
+    follower = Follower(traj, v_max=args.v_max, w_max=args.w_max, a_max=a_max, alpha_max=alpha_max,
                         lead=args.lead, closed_loop=closed_loop)
     queue = deque([(0.0, 0.0)] * max(0, int(round(p["latency"] / dt))))
     x0, y0, th0 = traj.start_pose

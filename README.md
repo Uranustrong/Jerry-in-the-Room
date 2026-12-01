@@ -3,6 +3,8 @@
 Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Jerry clip on a stage.
 - **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2).
 - **Task 2:** turn his movement into a path a Scout Mini can drive on the stage.
+- **Task 3:** let the robot face the way Jerry runs, and detect events in his movement (startle, sneaking,
+  gesturing) that change how the robot moves.
 
 ## Layout
 
@@ -18,6 +20,9 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── compare_floor_paths.py    # Task 2: run both, score tables + comparison video
 │   ├── floor_common.py           # Task 2: shared code (measurement, scoring, video)
 │   ├── floor_robot.py            # Task 2: shared code (planning, robot trajectory, execution check)
+│   ├── robot_events.py           # Task 3: event detection and robot motions
+│   ├── robot_facing.py           # Task 3: facing layer (turning around to drive nose first)
+│   ├── compare_events.py         # Task 3: run with / without Task 3, report + comparison video
 │   ├── scout_follower.py         # Task 2: trajectory follower (used by the player and the execution check)
 │   └── scout_player.py           # Task 2: drives the Scout Mini along robot_world.csv (ROS 1)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
@@ -165,3 +170,35 @@ time (`--measure-lead` drives about 0.4 m forwards and backwards to measure it).
 a minute; for longer runs use a gyro (`--imu-topic /camera/imu --imu-axis -y` for a forward-facing RealSense
 D435i), which keeps the simulated error within about 5 cm over the whole clip. Every run is logged to
 `player_log.csv` (plan, estimated pose, commands).
+
+## Task 3: facing and events
+
+Task 3 changes HOW the robot moves, never WHERE: the robot stays on Jerry's path from Task 2.
+
+**Facing** (`robot_facing.py`): Jerry faces the way he runs, so the robot should drive nose first instead of
+backwards. Where it stands still long enough (about 2.2 s), it turns around on the spot to face the way it will
+mostly move until the next chance; the same path is then driven with the nose first. On the whole clip it drives
+nose first about 62 % of the time instead of 50 % (Jerry changes direction too often to turn every time). The
+180-degree turns need a gyro on the real robot (`scout_player.py --imu-topic`): wheel odometry misjudges them.
+
+**Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
+
+| Event | Detected when | Robot motion |
+|---|---|---|
+| startle | he stops dead after running or bolts from standing (real displacement, reliable mask) | a big quick twist on the spot (up to ±20°); after a stop followed by a shiver |
+| sneaking | slow but steady movement for a second or more | stop-and-go steps over the same distance |
+| gesturing | he stands while his body moves (talking, teasing) | fidget: wiggles on the spot for as long as he gestures |
+
+Turns on the spot are symmetric and only happen while the robot stands; the startle twist may use 8 rad/s² and
+sneaking steps 1.5 m/s² (the player allows both). With a gyro, the simulated real robot stays within 5–7 cm of the
+plan and on the stage (1-minute clip and whole clip).
+
+```bash
+python tracking/compare_events.py --start 340 --end 400        # back to center / planned, without and with Task 3
+python tracking/compare_events.py --events startle sneak       # only some event kinds (--no-facing: events only)
+```
+
+Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
+scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the four stage views:
+plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv` for
+`scout_player.py`).
