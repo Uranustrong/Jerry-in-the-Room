@@ -46,7 +46,7 @@ Controls in the click window:
   Left / Right arrow : previous / next frame within the shot
   Down / Up arrow    : jump 10 frames back / forward
   Left click         : mark Jerry
-  Right click        : mark background / Tom
+  Right click        : mark background / Tom (a frame with only right clicks = Jerry is not in this frame)
   [ / ]              : jump to the previous / next frame that has marks
   Backspace          : clear points on the current frame
   Enter              : confirm; clicks on *every* frame of the shot are kept and all are used
@@ -421,8 +421,9 @@ for sid in [] if args.no_annotate else todo:
 if args.annotate_only:
     untracked = [sid for sid in sorted(selected)
                  if prompts.get(str(sid)) and not (masks_dir / f"shot_{sid:03d}.npz").exists()]
-    raise SystemExit(f"--annotate-only: clicks saved in {prompts_path}; shots to track: {untracked} "
-                     "(run with --no-annotate, e.g. on a GPU)")
+    print(f"--annotate-only: clicks saved in {prompts_path}; shots to track: {untracked} "
+          "(run with --no-annotate, e.g. on a GPU)")
+    raise SystemExit(0)
 
 # ---------- 4. Track each shot with SAM2 ----------
 # shot id (str) -> [{"frame", "box": [x1, y1, x2, y2], "conf"}]: box prompts from YOLO (--yolo), used with the clicks
@@ -484,6 +485,10 @@ def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
                 if "box" in c:
                     predictor.add_new_points_or_box(state, frame_idx=c["frame"] - c0, obj_id=1,
                                                     box=np.array(c["box"], dtype=np.float32))
+                    continue
+                if 1 not in c["labels"]:
+                    # Only right-clicks: Jerry is not in this frame (SAM2 had slid onto something else)
+                    predictor.add_new_mask(state, frame_idx=c["frame"] - c0, obj_id=1, mask=np.zeros((h, w), bool))
                     continue
                 predictor.add_new_points_or_box(
                     state, frame_idx=c["frame"] - c0, obj_id=1,
