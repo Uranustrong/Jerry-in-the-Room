@@ -176,10 +176,12 @@ D435i), which keeps the simulated error within about 5 cm over the whole clip. E
 Task 3 changes HOW the robot moves, never WHERE: the robot stays on Jerry's path from Task 2.
 
 **Facing** (`robot_facing.py`): Jerry faces the way he runs, so the robot should drive nose first instead of
-backwards. Where it stands still long enough (about 2.2 s), it turns around on the spot to face the way it will
-mostly move until the next chance; the same path is then driven with the nose first. On the whole clip it drives
-nose first about 62 % of the time instead of 50 % (Jerry changes direction too often to turn every time). The
-180-degree turns need a gyro on the real robot (`scout_player.py --imu-topic`): wheel odometry misjudges them.
+backwards. It turns around (180°, about 2.2 s) where it can: while standing or slow (the turn may start while it
+still brakes and end while it speeds up again) and between scenes, where the repositioning move becomes a curve.
+During a turn it covers the same displacement as the plan, so it ends up on Jerry's path (at most a few cm of curve
+while Jerry is visible). It faces the way it will mostly move until the next chance. On 340–400 s it drives nose
+first 70–84 % of the time instead of 50 %, on the whole clip 63 % (Jerry changes direction too often to turn every
+time). The 180° turns need a gyro on the real robot (`scout_player.py --imu-topic`): wheel odometry misjudges them.
 
 **Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
 

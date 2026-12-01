@@ -314,7 +314,11 @@ def compute_with_events(variant, feat, meas, win, args, events, dt=0.02):
     # Startle twists first (they belong to a moment), then turning around in the time left, then fidgets
     startles = add_turns(sim, [e for e in in_win if e["kind"] == "startle"], args)
     busy = [(g0, g1) for _, g0, g1 in startles]
-    turns = rf.apply_facing(sim, args, blocked=busy) if args.facing else []
+    # Time intervals without Jerry on screen: the robot may turn around during its repositioning moves there
+    gone = ~np.isfinite(meas["x_meas"][win])
+    half = 0.5 / float(feat["meta"]["fps"])
+    gaps = [(t_win[r[0]] - half, t_win[r[-1]] + half) for r in fc.runs(list(np.flatnonzero(gone)))]
+    turns = rf.apply_facing(sim, args, gaps=gaps, blocked=busy) if args.facing else []
     shown += startles + [("turning around", t0, t1) for t0, t1 in turns]
     shown += add_turns(sim, [e for e in in_win if e["kind"] == "gesture"], args, busy=busy + turns)
     r["sim"] = sim
