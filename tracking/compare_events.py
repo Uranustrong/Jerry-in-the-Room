@@ -41,7 +41,7 @@ MODES = [("center", center, False), ("center_events", center, True), ("planned",
 
 def title(name, args):
     base = "back to center" if name.startswith("center") else "planned positioning"
-    return base + ((" + Task 3" if args.facing else " + events") if name.endswith("_events") else "")
+    return base + ((" + facing & events" if args.facing else " + events") if name.endswith("_events") else "")
 
 
 def active_event(events, t):
@@ -52,13 +52,14 @@ def active_event(events, t):
     return None
 
 
-def timeline_panel(width, height, events, t_win, t_now):
+def timeline_panel(width, height, events, t_win, t_now, args):
     """Legend, and every event as a coloured mark on a time axis with the current time as a cursor."""
     img = np.full((height, width, 3), 20, np.uint8)
     font = cv2.FONT_HERSHEY_SIMPLEX
-    items = [((0, 165, 255), "orange: Jerry's motion on the stage"), (fc.ROBOT_COLOR, "green: Scout Mini")]
+    items = [((0, 165, 255), f"orange: Jerry's motion on the stage ({args.stage_width:g} x {args.stage_depth:g} m)"),
+             (fc.ROBOT_COLOR, "green: Scout Mini")]
     for k, (color, text) in enumerate(items):
-        x = 12 + k * 330
+        x = 12 + k * 400
         cv2.rectangle(img, (x, 12), (x + 14, 26), color, -1)
         cv2.putText(img, text, (x + 22, 25), font, 0.45, (220, 220, 220), 1)
     for k, (kind, (label, color, motion)) in enumerate(ev.EVENTS.items()):
@@ -101,9 +102,9 @@ def render(path, inp, feat, meas, win, results, events, args, panel=360):
             cv2.rectangle(frame, (clip_w - 300, 8), (clip_w - 8, 44), color, -1)
             cv2.putText(frame, f"{label} -> {motion}", (clip_w - 292, 32), font, 0.55, (20, 20, 20), 2)
         canvas[:clip_h, :clip_w] = frame
-        canvas[clip_h:, :clip_w] = timeline_panel(clip_w, height - clip_h, events, t_win, t)
+        canvas[clip_h:, :clip_w] = timeline_panel(clip_w, height - clip_h, events, t_win, t, args)
         for k, (name, r) in enumerate(results):
-            img = views[k].draw(title(name, args), t, t_win, r["X"], r["Y"], j, r["sim"], args.trail)
+            img = views[k].draw(title(name, args), t, t_win, r["X"], r["Y"], j, r["sim"], args.trail, show_size=False)
             labels = [label for label, g0, g1 in r.get("gestures", []) if g0 <= t <= g1]
             if labels:
                 cv2.putText(img, " + ".join(dict.fromkeys(labels)), (8, 48), font, 0.6, (255, 255, 255), 2)

@@ -157,12 +157,13 @@ def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, run_speed=0.1,
     visible = np.ones(len(t), dtype=bool)
     for g0, g1 in gaps:
         visible &= ~((t >= g0) & (t <= g1))
-    # What counts for a run: its driving time, plus the time Jerry is visible and standing just before it (up to
-    # `standing` s), in which he already faces where he will go and the robot should too
+    # What counts for a run: only what is on screen, i.e. its driving time while Jerry is visible, plus the time
+    # Jerry is visible and standing just before it (up to `standing` s), in which he already faces where he will go.
+    # Repositioning moves while he is out of view do not count (nobody sees which way the robot faces then).
     dur = []
     for i, (k0, k1) in enumerate(runs):
         lo = max(runs[i - 1][1] + 1 if i else 0, k0 - int(round(standing / dt)))
-        dur.append((k1 - k0 + 1) * dt + np.sum(visible[lo:k0]) * dt)
+        dur.append((np.sum(visible[k0:k1 + 1]) + np.sum(visible[lo:k0])) * dt)
     # Where could the robot turn before each run? Early in the latest long enough allowed stretch of the pause before
     # it, so that it already faces the next movement while it waits (preferably while Jerry is out of view)
     # The search reaches a little into the neighbouring runs: their slow start / end may overlap the turn

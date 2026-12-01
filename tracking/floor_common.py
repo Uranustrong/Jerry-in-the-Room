@@ -773,7 +773,7 @@ class StageView:
     def px(self, x, y):
         return (int(round(self.ox + x * self.scale)), int(round(self.size - self.oy - y * self.scale)))
 
-    def draw(self, title, t_now, t_win, ref_X, ref_Y, j, sim, trail_s):
+    def draw(self, title, t_now, t_win, ref_X, ref_Y, j, sim, trail_s, show_size=True):
         s = self.size
         img = np.full((s, s, 3), 30, np.uint8)
         font = cv2.FONT_HERSHEY_SIMPLEX
@@ -789,8 +789,9 @@ class StageView:
         cv2.putText(img, "screen", (s // 2 - int(30 * fs * 2), top - 8), font, fs * 1.2, (170, 170, 170), 1)
         cv2.putText(img, "audience", (s // 2 - int(38 * fs * 2), bottom + int(24 * fs * 2)), font,
                     fs * 1.2, (170, 170, 170), 1)
-        cv2.putText(img, f"{self.width:g} x {self.depth:g} m", (s - int(150 * fs * 2), int(22 * fs * 2)), font,
-                    fs * 1.1, (150, 150, 150), 1)
+        if show_size:
+            cv2.putText(img, f"{self.width:g} x {self.depth:g} m", (s - int(150 * fs * 2), int(22 * fs * 2)), font,
+                        fs * 1.1, (150, 150, 150), 1)
         cv2.putText(img, title, (8, int(22 * fs * 2)), font, fs * 1.3, (235, 235, 235), 1)
         # Reference (orange) and robot (green) trails
         lo_t = t_now - trail_s
