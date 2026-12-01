@@ -1,0 +1,153 @@
+# Live SCOUT MINI tracking
+
+`scout_tracking/track_scout.py` uses the same frame-to-CSV pattern as Jerry tracking.
+An oriented ArUco marker supplies the robot's center and heading, including
+when it is stationary, turning in place, or reversing. This tracker uses
+OpenCV 4.8+ and NumPy. Run the commands below from the repository root.
+
+```bash
+pip install 'opencv-python>=4.8'
+python scout_tracking/track_scout.py marker scout-marker.png
+```
+
+1. Print the marker with its white border. Mount it flat, centered above the
+   chassis center, with the top edge of the printed image facing the robot's front.
+2. Fix a camera with a clear view of the stage. In a frame from that camera,
+   record four pixel `u v` pairs corresponding to stage coordinates
+   `(0,0), (width,0), (width,depth), (0,depth)` in that order. Observe the
+   reference points at the **same height as the mounted marker** above those
+   floor positions. Use the same camera position, zoom, and frame resolution
+   for calibration and tracking. For a lens with noticeable distortion, use
+   a rectified feed for both.
+3. Replace the example pixel pairs below with the measured pairs. Width and
+   depth default to 3 m and 2 m, matching Task 2. Press Q or Esc to close the
+   preview, or Ctrl+C to stop a headless run.
+
+```bash
+python scout_tracking/track_scout.py track --source 0 --preview \
+  --stage-corners 100 650 1100 650 1000 180 200 180 > scout_pose.csv
+```
+
+CSV columns are `frame,time_s,visible,x_m,y_m,yaw_rad`. Time is elapsed
+monotonic time at frame receipt, including when reading a recorded file.
+Positions use the Task 2 stage axes, with +X toward the audience's right
+and +Y toward the screen. Yaw is in radians from +X toward +Y.
+A missing or duplicated marker ID yields `visible=0` and empty pose fields.
+
+## Camera PC → SCOUT PC UDP stream
+
+Connect both PCs to the same network and allow inbound UDP on port 5005
+on the SCOUT PC. Start the listener first. On the camera PC, add
+`--udp-host` with the SCOUT PC's IPv4 address or a hostname resolving to IPv4.
+Use `--udp-port` to override 5005. The sender chooses its own source port.
+For loopback testing, use `127.0.0.1` and run both commands on the same PC.
+
+```bash
+python scout_tracking/track_scout.py track --source 0 \
+  --stage-corners 100 650 1100 650 1000 180 200 180 \
+  --udp-host 192.168.1.42 --udp-port 5005 > scout_pose.csv
+```
+
+Replace the example address and stage calibration with your own. The
+tracker still writes CSV to stdout. The UDP output requires no ROS runtime.
+Each processed frame produces one UDP datagram containing one UTF-8 JSON
+object. There is no handshake, acknowledgement, or retransmission. Use a
+trusted LAN because the stream carries unauthenticated plaintext.
+
+### Packet format v1
+
+```json
+{"version":1,"session_id":"c6e41149dcf549a5846fba615f647de3","seq":42,"received_unix_ns":"1796000000123456789","frame_id":"map","marker_id":0,"pose":{"x_m":1.35,"y_m":0.85,"yaw_rad":1.57}}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Protocol version, integer `1`. |
+| `session_id` | Random 32-character hexadecimal ID generated at sender startup. |
+| `seq` | Zero-based frame sequence within the session. Increments for every processed frame. |
+| `received_unix_ns` | Unix wall-clock nanoseconds as a decimal string to preserve integer precision. Sampled on the camera PC immediately after OpenCV delivers the frame and before detection. Camera buffering and exposure-to-host delay are outside this timestamp. |
+| `frame_id` | `map`, the calibrated stage frame. |
+| `marker_id` | Configured ArUco ID, integer 0–49. |
+| `pose` | Robot center in stage meters and yaw in radians in [−π, π], from +X toward +Y. JSON `null` indicates an unavailable estimate for this frame. |
+
+### Receiving
+
+The following CLI snippet prints packets on the SCOUT PC for a connectivity check.
+
+```bash
+python3 - <<'PY'
+import json
+import socket
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+    receiver.bind(("0.0.0.0", 5005))
+    while True:
+        payload, peer = receiver.recvfrom(2048)
+        try:
+            packet = json.loads(payload.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(packet, dict) and packet.get("version") == 1:
+            print(peer, packet.get("seq"), packet.get("pose"), flush=True)
+PY
+```
+
+For the future SCOUT PC receiver, validate the sender address, version, frame,
+marker ID, and pose fields. Within a session, discard duplicate or older
+sequence numbers and accept gaps. When the configured sender restarts, reset
+sequence tracking for the new session and ignore delayed packets from the old
+one. Treat `pose: null` as an explicit lost observation. Track the age of
+the last valid pose and use a local monotonic receive timeout to detect
+complete stream silence, including camera stalls. Synchronize the two PC
+clocks before using the packet timestamp to reject delayed measurements.
+With a video file, frames are processed as fast as possible and stamped on
+readback. The stream provides absolute planar pose for localization fusion.
+
+## SCOUT PC timed trajectory follower
+
+`scout_tracking/follow_plan.py` runs on a ROS 2 SCOUT PC. It samples
+the existing `robot_world.csv` by elapsed time, interpolates position, heading
+and feed-forward velocity, and applies odometry feedback for a skid-steer base.
+Signed velocity supports reversing. The CSV columns are
+`time_s,x_m,y_m,heading_rad,v_ms,w_rads`, with increasing time in seconds,
+positions in meters, and headings in radians. The first sample establishes
+elapsed time zero. Use the original CSV on the SCOUT PC.
+
+### Start a run
+
+1. Source the ROS 2 installation and the SCOUT driver workspace. Verify the
+   driver publishes `nav_msgs/msg/Odometry` on `/odom` and subscribes to
+   `geometry_msgs/msg/Twist` on `/cmd_vel`. Use `--odom-topic` and
+   `--cmd-topic` if the names differ. The driver must stop the base on command
+   timeout, and the follower should have exclusive command authority during a run.
+2. Place the chassis center at the CSV's first stage position and point the
+   chassis along the first heading. For the provided plan this is
+   `(1.500 m, 1.000 m, 0.000 rad)`, with yaw zero pointing along stage +X.
+   The follower aligns the first accepted odom pose to this planned pose.
+   A starting placement error and subsequent odometry drift carry into the
+   estimated stage pose.
+3. Validate the CSV, then run the follower. It starts its clock when fresh
+   odometry is ready and, with motion enabled, when the velocity subscriber
+   is discovered. Start with the wheels clear or on a clear test stage.
+
+```bash
+python3 scout_tracking/follow_plan.py /path/to/robot_world.csv --check-plan
+python3 scout_tracking/follow_plan.py /path/to/robot_world.csv --enable-motion
+```
+
+Run without `--enable-motion` to inspect the follower's error and command
+logs with no velocity publication. If the chassis stays stationary, the
+timed reference can move far enough to trigger the tracking error limit.
+The follower uses valid, increasing ROS header timestamps and nonempty,
+stable odometry frame IDs. The driver and follower must share a ROS time base.
+The control timer and trajectory elapsed time use monotonic time.
+
+The default loop rate is 25 Hz. Commands go to `linear.x` and `angular.z`
+with speed limits of 0.60 m/s and 1.80 rad/s, and slew limits of 1.0 m/s²
+and 4.0 rad/s². Odometry older than 0.25 s, position error above 0.35 m,
+heading error above 0.8 rad, or loss of the velocity subscriber aborts the
+run. The follower commands zero on abort, at the final timestamp, and on
+Ctrl+C, and requires a new invocation to restart. At the last timestamp it
+reports the final error without extending the trajectory. Use `--help` for
+limit overrides. The follower tracks a fixed plan and uses odometry for
+feedback. Collision avoidance requires a separate input and planner.
