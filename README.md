@@ -166,7 +166,8 @@ python tracking/tracking_quality.py outputs/yolo/sam2_only/jerry_full.csv output
 Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a path for a Scout Mini on a
 3 m wide x 2 m deep stage:
 1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
-   Masks that look like Tom or an object are ignored, and standing-still phases (talking, gesturing) are detected.
+   Every Task 1 mask counts as Jerry (wrong masks are removed in Task 1, see the YOLO repair), and standing-still
+   phases (talking, gesturing) are detected.
 2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
    copies Jerry's movement: no lag, stands still when he does. The plan is made for a real Scout Mini:
    - no crawling at a few cm/s (motors stall or stutter there) and jerk-limited, smooth commands
@@ -196,7 +197,7 @@ Outputs in `outputs/full/floor_variants/`:
 - per variant: `path_world.csv` (per frame), `robot_world.csv` (robot trajectory at 25 Hz), `scores_world.json`, `floor_world.mp4`
 
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
-`--no-slip-filter`, `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
+`--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
 
 ### The robot plan: `robot_world.csv`
 

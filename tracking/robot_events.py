@@ -8,8 +8,8 @@ Jerry runs instead of backwards.
 Events, detected from what Task 1 and 2 already provide (Jerry's measured sideways position and its Kalman
 velocity in Jerry sizes per second, his standing-still phases and the shape of his mask):
   startle  he stops dead after running or bolts from standing: faster than --ev-fast within half a second of
-           standing (>= 0.6 s), covering >= 0.75 of his size, with a reliable mask around it (no frame ignored as a
-           tracking slip, mostly tracked, size steady within 2x), so that mask flicker does not trigger it
+           standing (>= 0.6 s), covering >= 0.75 of his size, with a reliable mask around it (mostly tracked, size
+           steady within 2x), so that mask flicker does not trigger it
   sneak    he moves slowly but steadily (0.5-2.5 sizes/s, not standing) for at least a second
   gesture  he stands for at least 1.25 s while his body moves (upper body against feet, mask shape): talking,
            waving, teasing
@@ -106,7 +106,6 @@ def detect_events(feat, meas, args):
     resting = slow | (ok & meas["still"])
     x = meas["x_meas"]
     usable = np.isfinite(x)
-    slip = meas["slip"] & feat["visible"]
     pre, post = int(round(0.6 * fps)), int(round(0.5 * fps))
     found = []
 
@@ -118,10 +117,10 @@ def detect_events(feat, meas, args):
         return [j for j in range(max(0, i0), min(n - 1, i1) + 1) if shot[j] == shot[ref]]
 
     def reliable(i0, i1, ref):
-        """No slip, at least 75 % tracked, mask size steady within 2x."""
+        """At least 75 % tracked, mask size steady within 2x."""
         fr_ = frames(i0, i1, ref)
         tracked = [j for j in fr_ if usable[j]]
-        if any(slip[j] for j in fr_) or len(tracked) < 0.75 * len(fr_):
+        if len(tracked) < 0.75 * len(fr_):
             return False
         sizes = feat["size"][tracked]
         return sizes.max() / sizes.min() <= 2.0

@@ -4,10 +4,11 @@ the robot trajectory are in floor_robot.py).
 
 Reads only the Task 1 output (frames/, masks/, shots.json, meta.json) and turns Jerry's movement into a path for
 a Scout Mini on the stage (3 m wide x 2 m deep by default):
-  1. Features    per frame from Jerry's mask: position, size, colour, "touches the frame border"; plus the
-                 camera motion in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
-  2. Measurement tracking slips (masks on Tom or objects) are ignored; Jerry's sideways position x and
-                 distance z in Jerry sizes, his standing-still phases, and his reference velocity for scoring.
+  1. Features    per frame from Jerry's mask: position, size, "touches the frame border"; plus the camera motion
+                 in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
+  2. Measurement every Task 1 mask counts as Jerry (Task 1 already removes masks on Tom or objects); Jerry's
+                 sideways position x and distance z in Jerry sizes, his standing-still phases, and his reference
+                 velocity for scoring.
   3. Planning    helpers for floor_robot.plan_scenes: movement blocks separated by gaps, cuts and standing phases,
                  minimum-jerk moves, start points, the speed scale.
   4. Scoring     how well the robot matches Jerry (floor_robot adds how easy it is to drive).
@@ -33,7 +34,7 @@ ROBOT_WIDTH = 0.58
 ROBOT_COLOR = (80, 220, 80)
 MASK_COLOR = (255, 144, 30)  # same blue as track_full.py (BGR)
 TRAIL_COLOR = (0, 165, 255)
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 
 ORB = cv2.ORB_create(nfeatures=1500)
 MATCHER = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
@@ -173,8 +174,6 @@ def add_common_args(p):
     p.add_argument("--w-max", type=float, default=2.0, help="robot turn-rate limit in rad/s")
     p.add_argument("--alpha-max", type=float, default=4.0, help="robot angular acceleration limit in rad/s^2")
     p.add_argument("--depth-scale", type=float, default=0.5, help="scale of depth changes (1 = as measured)")
-    p.add_argument("--no-slip-filter", dest="slip_filter", action="store_false",
-                   help="use every Task 1 mask, even those that look like Tom or an object instead of Jerry")
     p.add_argument("--anchor", default="lower", choices=["lower", "centroid"],
                    help="point used for Jerry's sideways position: centre of his lower body (steady while he "
                         "gestures, default) or of the whole mask")
@@ -250,7 +249,7 @@ def load_features(inp, mode):
     h, w = cv2.imread(str(inp / "frames" / frame_names[0])).shape[:2]
     fps = meta["fps"]
     nan = np.full(n, np.nan)
-    feat = {k: nan.copy() for k in ("u", "u_low", "v", "size", "cam_x", "cam_y", "lab_l", "lab_a", "lab_b")}
+    feat = {k: nan.copy() for k in ("u", "u_low", "v", "size", "cam_x", "cam_y")}
     feat["visible"] = np.zeros(n, dtype=bool)
     feat["edge"] = np.zeros(n, dtype=bool)
     feat["shot"] = np.zeros(n, dtype=int)
@@ -277,9 +276,6 @@ def load_features(inp, mode):
                 feat["size"][i] = np.sqrt(len(xs))
                 feat["edge"][i] = m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any()
                 feat["visible"][i] = True
-                # Median colour of the masked pixels (CIE Lab), to spot masks that are not Jerry
-                lab = cv2.cvtColor(cv2.imread(str(inp / "frames" / frame_names[i])), cv2.COLOR_BGR2LAB)
-                feat["lab_l"][i], feat["lab_a"][i], feat["lab_b"][i] = np.median(lab[m], axis=0)
         if mode == "world":
             feat["cam_x"][a:b], feat["cam_y"][a:b] = estimate_camera(grey, a, b, masks)
         else:
@@ -293,72 +289,11 @@ def load_features(inp, mode):
 
 # ---------- 2. Robust measurement ----------
 
-def color_slips(feat, chroma_low=0.7, chroma_high=1.55, dark=0.45, min_size=28):
-    """
-    Masks whose colour does not look like Jerry. Jerry is a saturated orange-brown; the typical slips (Tom,
-    his ears, table legs) are much greyer (lower chroma) or much darker. Scene lighting mostly changes the
-    lightness, so lightness alone only counts when it is very low. References are the clip-wide medians,
-    which are dominated by correct frames. Tiny masks (below `min_size` px, e.g. Jerry far away in a shadow)
-    are not judged: a colour over a few hundred pixels is unreliable.
-    """
-    vis = feat["visible"]
-    a, b = feat["lab_a"] - 128, feat["lab_b"] - 128
-    chroma = np.hypot(a, b)
-    ref_c = np.median(chroma[vis])
-    ref_l = np.median(feat["lab_l"][vis])
-    with np.errstate(invalid="ignore"):
-        off = (chroma < chroma_low * ref_c) | (chroma > chroma_high * ref_c) | (feat["lab_l"] < dark * ref_l)
-        off &= feat["size"] >= min_size
-    return vis & off
-
-
-def detect_slips(feat, jump_sizes=3.0, size_jump=2.5):
-    """
-    Frames where Task 1's mask is probably not Jerry (it slipped onto Tom or an object). Task 1 is not changed;
-    these frames are simply treated as "Jerry not visible". Two cues:
-      colour    the mask is much greyer, much more saturated or much darker than Jerry usually is (color_slips)
-      teleport  the mask jumps by more than `jump_sizes` Jerry sizes per frame or changes its size by more than
-                `size_jump` x between two frames; the piece of the run after such a jump is discarded when
-                its typical size is off by more than `size_jump` x from the rest of the shot or a third of it
-                has the wrong colour (Jerry does change size, so only extreme changes count)
-    Returns a bool array over all frames.
-    """
-    n = len(feat["time_s"])
-    slip = np.zeros(n, dtype=bool)
-    vis = feat["visible"]
-    if vis.sum() < 10:
-        return slip
-    wrong_color = color_slips(feat)
-    slip |= wrong_color
-    for a, b in feat["shots"]:
-        frames = [i for i in range(a, b) if vis[i]]
-        good = [i for i in frames if not wrong_color[i]]
-        if len(frames) < 3 or not good:
-            continue
-        shot_size = np.median(feat["size"][good])
-        world_u = feat["u"] + feat["cam_x"]
-        world_v = feat["v"] + feat["cam_y"]
-        pieces = [[frames[0]]]
-        for p_, i in zip(frames[:-1], frames[1:]):
-            s0, s1 = feat["size"][p_], feat["size"][i]
-            jump = np.hypot(world_u[i] - world_u[p_], world_v[i] - world_v[p_]) / min(s0, s1)
-            if jump > jump_sizes * (i - p_) or max(s0, s1) / min(s0, s1) > size_jump:
-                pieces.append([i])
-            else:
-                pieces[-1].append(i)
-        if len(pieces) == 1:
-            continue
-        for piece in pieces:
-            size_off = max(np.median(feat["size"][piece]) / shot_size, shot_size / np.median(feat["size"][piece]))
-            if size_off > size_jump or wrong_color[piece].mean() > 0.33:
-                slip[piece] = True
-    return slip
-
 def robust_log_size(log_size, frames, edge, fps, outlier_ratio):
     """
     Clean Jerry's (log) mask size over the visible frames of one shot: sizes of masks touching the frame border
     are unreliable (Jerry partly outside), and sizes off by more than `outlier_ratio` from the local median
-    (occlusion, squash, objects in his hands, tracking slips) are replaced by that median.
+    (occlusion, squash, objects in his hands) are replaced by that median.
     """
     good = ~edge
     if good.sum() >= 2:
@@ -378,7 +313,7 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
       x_meas  lateral position: starts at the screen position, then integrated from (du + camera pan) / size
       z_meas  distance to the camera: focal / cleaned size (depth-scale is NOT applied here)
       vx_ref  Jerry's sideways velocity in Jerry sizes per second, lightly smoothed; the reference for scoring
-      slip    frames ignored as tracking slips; still: frames where Jerry stands still
+      still   frames where Jerry stands still
     Each shot starts again from Jerry's screen position.
     """
     n = len(feat["time_s"])
@@ -386,8 +321,7 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
     h, w = feat["hw"]
     focal = args.focal or w
     out = {k: np.full(n, np.nan) for k in ("x_meas", "z_meas", "vx_ref")}
-    out["slip"] = detect_slips(feat) if getattr(args, "slip_filter", True) else np.zeros(n, dtype=bool)
-    usable = feat["visible"] & ~out["slip"]
+    usable = feat["visible"]
     anchor = feat["u_low"] if getattr(args, "anchor", "lower") == "lower" else feat["u"]
     cam_x = camera_deadband(feat)
     for sid, (a, b) in enumerate(feat["shots"]):
@@ -823,11 +757,8 @@ class StageView:
         return img
 
 
-def clip_frame(inp, feat, i, masks_cache, slip=False, still=False):
-    """
-    Frame i with Jerry's mask (red with a label if the mask was discarded as a tracking slip), shot, time and
-    a "standing still" label while Jerry counts as standing.
-    """
+def clip_frame(inp, feat, i, masks_cache, still=False):
+    """Frame i with Jerry's mask, shot, time and a "standing still" label while Jerry counts as standing."""
     inp = Path(inp)
     sid = int(feat["shot"][i])
     if sid not in masks_cache:
@@ -838,14 +769,12 @@ def clip_frame(inp, feat, i, masks_cache, slip=False, still=False):
     a = feat["shots"][sid][0]
     if masks is not None and masks[i - a].any():
         overlay = frame.copy()
-        overlay[masks[i - a]] = (40, 40, 230) if slip else MASK_COLOR
+        overlay[masks[i - a]] = MASK_COLOR
         frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
-        if slip:
-            cv2.putText(frame, "ignored: probably not Jerry", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
     h, w = frame.shape[:2]
     cv2.putText(frame, f"shot {sid}  t={feat['time_s'][i]:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1)
-    if still and not slip:
+    if still:
         cv2.putText(frame, "standing still", (w - 150, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (120, 230, 120), 2)
     return frame
 
@@ -866,7 +795,7 @@ def render_variant_video(path, inp, feat, meas, win, result, sim, title, args):
     masks_cache = {}
     for j, i in enumerate(win):
         panel = view.draw(title, t_win[j], t_win, result["X"], result["Y"], j, sim, args.trail)
-        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]), bool(meas["still"][i]))
+        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]))
         ff.stdin.write(np.hstack([frame, panel]).tobytes())
     ff.stdin.close()
     assert ff.wait() == 0, "ffmpeg encoding failed"
