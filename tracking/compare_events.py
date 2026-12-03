@@ -94,7 +94,7 @@ def render(path, inp, feat, meas, win, results, events, args, panel=360):
     for j, i in enumerate(win):
         t = t_win[j]
         canvas = np.zeros((height, width, 3), np.uint8)
-        frame = cv2.resize(fc.clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i])),
+        frame = cv2.resize(fc.clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]), bool(meas["ignored"][i])),
                            (clip_w, clip_h))
         e = active_event(events, t)
         if e is not None:

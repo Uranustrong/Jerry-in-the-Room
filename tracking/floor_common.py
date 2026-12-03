@@ -4,11 +4,11 @@ the robot trajectory are in floor_robot.py).
 
 Reads only the Task 1 output (frames/, masks/, shots.json, meta.json) and turns Jerry's movement into a path for
 a Scout Mini on the stage (3 m wide x 2 m deep by default):
-  1. Features    per frame from Jerry's mask: position, size, "touches the frame border"; plus the camera motion
-                 in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
-  2. Measurement every Task 1 mask counts as Jerry (Task 1 already removes masks on Tom or objects); Jerry's
-                 sideways position x and distance z in Jerry sizes, his standing-still phases, and his reference
-                 velocity for scoring.
+  1. Features    per frame from Jerry's mask: position, size, colour, "touches the frame border"; plus the camera
+                 motion in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
+  2. Measurement the Task 1 masks count as Jerry, except stretches of seconds whose colour is clearly not his
+                 (not_jerry); Jerry's sideways position x and distance z in Jerry sizes, his standing-still phases,
+                 and his reference velocity for scoring.
   3. Planning    helpers for floor_robot.plan_scenes: movement blocks separated by gaps, cuts and standing phases,
                  minimum-jerk moves, start points, the speed scale.
   4. Scoring     how well the robot matches Jerry (floor_robot adds how easy it is to drive).
@@ -34,7 +34,7 @@ ROBOT_WIDTH = 0.58
 ROBOT_COLOR = (80, 220, 80)
 MASK_COLOR = (255, 144, 30)  # same blue as track_full.py (BGR)
 TRAIL_COLOR = (0, 165, 255)
-CACHE_VERSION = 5
+CACHE_VERSION = 8
 
 ORB = cv2.ORB_create(nfeatures=1500)
 MATCHER = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
@@ -95,7 +95,9 @@ def estimate_shift(g0, g1, m0, m1):
     """
     Background shift (dx, dy) in pixels from grey frame g0 to g1, ignoring Jerry's pixels (masks m0, m1).
     A camera pan to the right moves the background to the left, i.e. dx < 0.
-    Returns (dx, dy, method) with method "orb", "phase" or "none".
+    Returns (dx, dy, method, alternatives) with method "orb", "phase" or "none"; alternatives are the dx of up to two
+    further rigid motions in the matches (e.g. the background when the strongest motion is a character the camera
+    follows), used by pan_inertia.
     """
     kernel = np.ones((15, 15), np.uint8)
     allow0 = np.where(cv2.dilate(m0.astype(np.uint8), kernel) > 0, 0, 255).astype(np.uint8)
@@ -107,10 +109,17 @@ def estimate_shift(g0, g1, m0, m1):
         if len(matches) >= 10:
             p0 = np.float32([kp0[m.queryIdx].pt for m in matches])
             p1 = np.float32([kp1[m.trainIdx].pt for m in matches])
-            _, inliers = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
-            if inliers is not None and inliers.sum() >= 10:
-                d = (p1 - p0)[inliers.ravel() == 1]
-                return float(np.median(d[:, 0])), float(np.median(d[:, 1])), "orb"
+            found = []
+            while len(p0) >= 10 and len(found) < 3:
+                _, inliers = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+                if inliers is None or inliers.sum() < 10:
+                    break
+                keep = inliers.ravel() == 1
+                d = (p1 - p0)[keep]
+                found.append((float(np.median(d[:, 0])), float(np.median(d[:, 1]))))
+                p0, p1 = p0[~keep], p1[~keep]
+            if found:
+                return found[0][0], found[0][1], "orb", [f[0] for f in found[1:]]
     # Flat cartoon backgrounds can have too few features: fall back to phase correlation,
     # with Jerry painted over in the background's mean grey value
     f0, f1 = g0.astype(np.float32), g1.astype(np.float32)
@@ -120,8 +129,53 @@ def estimate_shift(g0, g1, m0, m1):
     window = cv2.createHanningWindow((g0.shape[1], g0.shape[0]), cv2.CV_32F)
     (dx, dy), response = cv2.phaseCorrelate(f0, f1, window)
     if response > 0.1:
-        return float(dx), float(dy), "phase"
-    return 0.0, 0.0, "none"
+        return float(dx), float(dy), "phase", []
+    return 0.0, 0.0, "none", []
+
+
+def pan_inertia(dx, alts, masks, min_pan=15 / 640, tol=12 / 640, follow=0.6, recent=2):
+    """
+    Keep a camera pan going where the feature matching loses it. When the camera follows Jerry, the things he pushes
+    or carries (and a character next to him) also stand still on screen, and the matching sometimes takes them for
+    the background: the pan then seems to stop dead or reverse, while the real background is still found as a
+    weaker motion (an alternative of estimate_shift). After a steady pan (two frames of at least `min_pan` px per
+    frame, within `tol` px of each other), a shift that suddenly drops (more than `tol` px slower) or reverses is
+    replaced by the pan while Jerry stays visible and barely moves on screen (less than `follow` of his size per
+    frame) and the pan is still seen as an alternative in this frame or the last `recent` frames (then that
+    alternative is used where there is one); otherwise the pan has really ended. dx: background shift per frame,
+    alts: the alternatives per frame (shot-local). min_pan and tol are shares of the frame width (15 and 12 px at
+    640 px), so they hold for any resolution.
+    """
+    n = len(dx)
+    width = masks.shape[2]
+    min_pan, tol = min_pan * width, tol * width
+    vis = np.array([m.any() for m in masks])
+    cx, size = np.full(n, np.nan), np.full(n, np.nan)
+    for k in np.flatnonzero(vis):
+        xs = np.nonzero(masks[k])[1]
+        cx[k], size[k] = xs.mean(), np.sqrt(len(xs))
+    out = dx.copy()
+    pan, last_seen = None, -1
+    for k in range(2, n):
+        steady = abs(out[k - 1]) >= min_pan and abs(out[k - 2]) >= min_pan and abs(out[k - 1] - out[k - 2]) <= tol
+        if pan is None and steady:
+            pan, last_seen = out[k - 1], k - 1
+        if pan is None:
+            continue
+        # only a sudden drop or reversal is suspicious; a pan that speeds up or eases a little is measured
+        if np.sign(out[k]) == np.sign(pan) and abs(out[k]) >= abs(pan) - tol:
+            pan, last_seen = out[k], k  # the measurement still sees the pan
+            continue
+        follows = vis[k] and vis[k - 1] and abs(cx[k] - cx[k - 1]) < follow * size[k]
+        near = [a for a in alts[k] if abs(a - pan) <= tol]
+        if near:
+            last_seen = k
+        if follows and k - last_seen <= recent:
+            out[k] = near[0] if near else pan
+            pan = out[k]
+        else:
+            pan = None
+    return out
 
 
 def estimate_camera(grey, a, b, masks=None):
@@ -132,13 +186,14 @@ def estimate_camera(grey, a, b, masks=None):
     n = b - a
     dx, dy = np.zeros(n), np.zeros(n)
     ok = np.ones(n, dtype=bool)
+    alts = [[] for _ in range(n)]
     prev = grey(a)
     empty = np.zeros(prev.shape, dtype=bool)
     for k in range(1, n):
         cur = grey(a + k)
         m0 = masks[k - 1] if masks is not None else empty
         m1 = masks[k] if masks is not None else empty
-        dx[k], dy[k], how = estimate_shift(prev, cur, m0, m1)
+        dx[k], dy[k], how, alts[k] = estimate_shift(prev, cur, m0, m1)
         ok[k] = how != "none"
         prev = cur
     # Fast pans with motion blur make single frames fail: fill them from the neighbouring shifts
@@ -148,6 +203,8 @@ def estimate_camera(grey, a, b, masks=None):
         bad = np.flatnonzero(~ok)
         dx[bad] = np.interp(bad, good, dx[good])
         dy[bad] = np.interp(bad, good, dy[good])
+    if masks is not None:
+        dx = pan_inertia(dx, alts, masks)
     # Cartoon pans are almost always horizontal; isolated vertical jumps are mismatches
     # (often a large moving character), so keep only vertical motion that persists over several frames
     dy = median_filter(dy, 5)
@@ -249,7 +306,7 @@ def load_features(inp, mode):
     h, w = cv2.imread(str(inp / "frames" / frame_names[0])).shape[:2]
     fps = meta["fps"]
     nan = np.full(n, np.nan)
-    feat = {k: nan.copy() for k in ("u", "u_low", "v", "size", "cam_x", "cam_y")}
+    feat = {k: nan.copy() for k in ("u", "u_low", "v", "size", "cam_x", "cam_y", "lab_l", "lab_a", "lab_b")}
     feat["visible"] = np.zeros(n, dtype=bool)
     feat["edge"] = np.zeros(n, dtype=bool)
     feat["shot"] = np.zeros(n, dtype=int)
@@ -276,6 +333,9 @@ def load_features(inp, mode):
                 feat["size"][i] = np.sqrt(len(xs))
                 feat["edge"][i] = m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any()
                 feat["visible"][i] = True
+                # Median colour of the masked pixels (CIE Lab), to spot long stretches that are not Jerry
+                lab = cv2.cvtColor(cv2.imread(str(inp / "frames" / frame_names[i])), cv2.COLOR_BGR2LAB)
+                feat["lab_l"][i], feat["lab_a"][i], feat["lab_b"][i] = np.median(lab[m], axis=0)
         if mode == "world":
             feat["cam_x"][a:b], feat["cam_y"][a:b] = estimate_camera(grey, a, b, masks)
         else:
@@ -288,6 +348,36 @@ def load_features(inp, mode):
 
 
 # ---------- 2. Robust measurement ----------
+
+def not_jerry(feat, min_s=2.0, gap=1, chroma_low=0.7, chroma_high=1.55, dark=0.45, min_size=28):
+    """
+    Frames whose Task 1 mask is clearly not Jerry: the mask's colour is far from Jerry's usual orange-brown (much
+    greyer, much more saturated or much darker than the clip-wide median, which is dominated by correct frames) for
+    at least `min_s` seconds in a row within a shot (gaps of up to `gap` frames bridged). Short colour deviations
+    (motion blur, Jerry small, in a shadow or behind something) are normal and do not count; a mask that stays on
+    something else for seconds (e.g. Tom's ears) does. Tiny masks (under `min_size` px) are not judged.
+    """
+    vis = feat["visible"]
+    out = np.zeros(len(vis), dtype=bool)
+    if vis.sum() < 10:
+        return out
+    chroma = np.hypot(feat["lab_a"] - 128, feat["lab_b"] - 128)
+    ref_c, ref_l = np.median(chroma[vis]), np.median(feat["lab_l"][vis])
+    with np.errstate(invalid="ignore"):
+        off = (chroma < chroma_low * ref_c) | (chroma > chroma_high * ref_c) | (feat["lab_l"] < dark * ref_l)
+    off &= vis & (feat["size"] >= min_size)
+    min_len = int(round(min_s * float(feat["meta"]["fps"])))
+    stretch = []
+    for i in np.flatnonzero(off):
+        if stretch and (i - stretch[-1] > gap + 1 or feat["shot"][i] != feat["shot"][stretch[-1]]):
+            if stretch[-1] - stretch[0] + 1 >= min_len:
+                out[stretch[0]:stretch[-1] + 1] = True
+            stretch = []
+        stretch.append(i)
+    if stretch and stretch[-1] - stretch[0] + 1 >= min_len:
+        out[stretch[0]:stretch[-1] + 1] = True
+    return out & vis
+
 
 def robust_log_size(log_size, frames, edge, fps, outlier_ratio):
     """
@@ -314,6 +404,7 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
       z_meas  distance to the camera: focal / cleaned size (depth-scale is NOT applied here)
       vx_ref  Jerry's sideways velocity in Jerry sizes per second, lightly smoothed; the reference for scoring
       still   frames where Jerry stands still
+      ignored frames whose mask is clearly not Jerry (not_jerry); they count as Jerry not visible
     Each shot starts again from Jerry's screen position.
     """
     n = len(feat["time_s"])
@@ -321,7 +412,8 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
     h, w = feat["hw"]
     focal = args.focal or w
     out = {k: np.full(n, np.nan) for k in ("x_meas", "z_meas", "vx_ref")}
-    usable = feat["visible"]
+    out["ignored"] = not_jerry(feat)
+    usable = feat["visible"] & ~out["ignored"]
     anchor = feat["u_low"] if getattr(args, "anchor", "lower") == "lower" else feat["u"]
     cam_x = camera_deadband(feat)
     for sid, (a, b) in enumerate(feat["shots"]):
@@ -757,8 +849,11 @@ class StageView:
         return img
 
 
-def clip_frame(inp, feat, i, masks_cache, still=False):
-    """Frame i with Jerry's mask, shot, time and a "standing still" label while Jerry counts as standing."""
+def clip_frame(inp, feat, i, masks_cache, still=False, ignored=False):
+    """
+    Frame i with Jerry's mask (red with a label if it is ignored as not Jerry), shot, time and a "standing still"
+    label while Jerry counts as standing.
+    """
     inp = Path(inp)
     sid = int(feat["shot"][i])
     if sid not in masks_cache:
@@ -769,8 +864,10 @@ def clip_frame(inp, feat, i, masks_cache, still=False):
     a = feat["shots"][sid][0]
     if masks is not None and masks[i - a].any():
         overlay = frame.copy()
-        overlay[masks[i - a]] = MASK_COLOR
+        overlay[masks[i - a]] = (40, 40, 230) if ignored else MASK_COLOR
         frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
+        if ignored:
+            cv2.putText(frame, "ignored: not Jerry", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
     h, w = frame.shape[:2]
     cv2.putText(frame, f"shot {sid}  t={feat['time_s'][i]:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1)
@@ -795,7 +892,7 @@ def render_variant_video(path, inp, feat, meas, win, result, sim, title, args):
     masks_cache = {}
     for j, i in enumerate(win):
         panel = view.draw(title, t_win[j], t_win, result["X"], result["Y"], j, sim, args.trail)
-        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]))
+        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]), bool(meas["ignored"][i]))
         ff.stdin.write(np.hstack([frame, panel]).tobytes())
     ff.stdin.close()
     assert ff.wait() == 0, "ffmpeg encoding failed"
