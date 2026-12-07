@@ -10,16 +10,22 @@ velocity in Jerry sizes per second, his standing-still phases and the shape of h
   startle  he stops dead after running or bolts from standing: faster than --ev-fast within half a second of
            standing (>= 0.6 s), covering >= 0.75 of his size, with a reliable mask around it (mostly tracked, size
            steady within 2x), so that mask flicker does not trigger it
-  sneak    he moves slowly but steadily (0.5-2.5 sizes/s, not standing) for at least a second
-  gesture  he stands for at least 1.25 s while his body moves (upper body against feet, mask shape): talking,
-           waving, teasing
+  steps    slow steps: he moves slowly but steadily (0.5-2.5 sizes/s, not standing) for at least a second, e.g.
+           sneaking, creeping or pushing something heavy
+  gesture  he stands upright for at least 1.25 s while his body moves back and forth (upper body against feet, mask
+           shape): talking, waving, teasing; lying down, peeking or one change of posture does not count
+  windup   he stands upright for at least a second with his body moving (one change of posture is enough), then runs
+           off fast within a second (faster than --ev-fast, covering >= 1.5 of his size); replaces a startle before
+           the same bolt
 
 Robot motions, all on the spot or as a different rhythm of the same path:
   startle  a big quick twist on the spot (up to +-20 deg) while the robot stands: after a dead stop, followed by a
            shiver; before a bolt, early enough to leave time for turning around towards the run
-  sneak    stop-and-go steps (short moves with pauses) instead of a slow glide, same distance
+  steps    stop-and-go steps (short moves with pauses) instead of a slow glide, same distance
   gesture  fidget: left/right wiggles on the spot (up to +-10 deg, 0.7 Hz) for as long as Jerry gestures, wherever
            the robot stands still in that time (--fidget-max caps it)
+  windup   pulls back a few centimetres against the run direction and comes forward again, ending where and when
+           the run starts
 Turns on the spot are symmetric (no net rotation). Short gestures may use --gesture-accel and --gesture-alpha
 instead of the normal limits; speed and turn rate stay limited, and floor_robot.execution_check tests the result
 like any path.
@@ -36,8 +42,9 @@ import robot_facing as rf
 # kind: (label, BGR colour, robot motion)
 EVENTS = {
     "startle": ("startle", (70, 70, 255), "twist + shiver"),
-    "sneak": ("sneaking", (120, 230, 120), "stop-and-go steps"),
+    "steps": ("slow steps", (120, 230, 120), "stop-and-go"),
     "gesture": ("gesturing", (255, 190, 70), "fidget"),
+    "windup": ("wind-up", (40, 160, 255), "pull back, then go"),
 }
 
 
@@ -49,9 +56,15 @@ def add_event_args(p):
     fr.add_arg(p, "--ev-slow", type=float, default=0.7, help="Jerry's speed (sizes/s) below which he stands")
     fr.add_arg(p, "--ev-gesture", type=float, default=0.15,
                help="body motion while standing above which Jerry counts as gesturing")
+    fr.add_arg(p, "--ev-wiggle", type=float, default=0.08,
+               help="back-and-forth part of that body motion (a change of posture does not count) needed as well")
+    fr.add_arg(p, "--ev-upright", type=float, default=0.9,
+               help="smallest median height/width of Jerry's mask for gesturing (lying or peeking does not count)")
     fr.add_arg(p, "--fidget-max", type=float, default=0.0,
                help="longest fidget per gesture in seconds (0 = as long as Jerry gestures); every wiggle adds a little "
                     "heading drift that wheel odometry cannot see, so cap it for long runs without a gyro")
+    fr.add_arg(p, "--windup-back", type=float, default=0.08,
+               help="largest pull-back (m) of the wind-up before a bolt")
     fr.add_arg(p, "--gesture-accel", type=float, default=1.5, help="acceleration limit (m/s^2) of short gestures")
     fr.add_arg(p, "--gesture-alpha", type=float, default=8.0,
                help="angular acceleration limit (rad/s^2) of the startle twist and shiver")
@@ -155,18 +168,57 @@ def detect_events(feat, meas, args):
                 last = i
     for run in fc.runs(list(np.flatnonzero(ok & ~meas["still"] & (sp > 0.5) & (sp < 2.5)))):
         if len(run) >= fps and shot[run[0]] == shot[run[-1]]:
-            add("sneak", run[0], run[-1], np.sign(np.mean(vx[run])))
+            add("steps", run[0], run[-1], np.sign(np.mean(vx[run])))
     h, w = mask_shape(args.inp, feat)
     aspect = h / w
     body = (feat["u"] - feat["u_low"]) / feat["size"]
+
+    def wiggle_part(values):
+        """The back-and-forth part of a series: minus its running median over about a second."""
+        filled = np.where(np.isfinite(values), values, np.nanmedian(values))
+        return filled - fc.median_filter(filled, int(fps) | 1)
+
+    def body_motion(run):
+        """
+        (moves, wiggles, activity) over the frames `run`. moves: Jerry is upright (a lying or peeking Jerry has no
+        clear upper body and feet, so the measures below jump without him moving) and his body moves (upper body
+        against feet, mask shape); wiggles: also back and forth rather than one change of posture.
+        """
+        log_aspect = np.log(aspect[run])
+        activity = float(np.nanstd(body[run]) + np.nanstd(log_aspect))
+        wiggle = float(np.nanstd(wiggle_part(body[run])) + np.nanstd(wiggle_part(log_aspect)))
+        moves = np.nanmedian(aspect[run]) >= args.ev_upright and activity > args.ev_gesture
+        return moves, moves and wiggle > args.ev_wiggle, activity
+
     for run in fc.runs(list(np.flatnonzero(ok & meas["still"]))):
         if len(run) >= 1.25 * fps:
-            activity = float(np.nanstd(body[run]) + np.nanstd(np.log(aspect[run])))
-            if activity > args.ev_gesture:
+            _, wiggles, activity = body_motion(run)
+            if wiggles:
                 add("gesture", run[0], run[-1], activity=round(activity, 3))
+    # wind-up: he stands for at least a second with his body moving, then runs off fast within a second
+    for run in fc.runs(list(np.flatnonzero(ok & meas["still"]))):
+        end = run[-1]
+        if len(run) < fps or end + 1 >= n:
+            continue
+        after = [j for j in range(end + 1, min(n, end + 1 + int(fps))) if shot[j] == shot[end] and ok[j]]
+        if len(after) < 2:
+            continue
+        tail = run[-int(fps):]
+        moves, _, activity = body_motion(tail)  # a wind-up may be one change of posture (crouching, leaning back)
+        peak = max(after, key=lambda j: sp[j])
+        d = np.sign(vx[peak])
+        span = frames(tail[0], after[-1], end)
+        tracked = sum(usable[j] for j in span) >= 0.75 * len(span)
+        if moves and sp[peak] > args.ev_fast and d * moved(end, after[-1], end) >= 1.5 and tracked:
+            add("windup", tail[0], end + 1, d, launch=float(t[end + 1]), activity=round(activity, 3))
     events = [e for e in found if e["kind"] in args.events]
-    # A gesture does not overlap a startle: it is cut back around it
+    # A wind-up replaces a startle before the same bolt
+    launches = [e["launch"] for e in events if e["kind"] == "windup"]
+    events = [e for e in events if not (e["kind"] == "startle" and e["when"] == "before"
+                                        and any(abs(e["t0"] - w) <= 1.5 for w in launches))]
+    # A gesture does not overlap a startle or a wind-up: it is cut back around it
     startles = [(e["t0"] - 1.2, e["t0"] + 2.0) for e in events if e["kind"] == "startle"]
+    startles += [(w - 1.6, w + 0.5) for w in launches]
     out = [e for e in events if e["kind"] != "gesture"]
     for e in (e for e in events if e["kind"] == "gesture"):
         pieces = [(e["t0"], e["t1"])]
@@ -181,7 +233,7 @@ def detect_events(feat, meas, args):
 
 # ---------- Motions ----------
 
-def sneak_steps(n, distance, dt, move=(0.15, 0.35, 0.35, 0.15), pause=3):
+def stop_and_go(n, distance, dt, move=(0.15, 0.35, 0.35, 0.15), pause=3):
     """Velocity over n frames that covers `distance` in stop-and-go steps (4 frames moving, `pause` frames still)."""
     v = np.zeros(n)
     period = len(move) + pause
@@ -192,23 +244,23 @@ def sneak_steps(n, distance, dt, move=(0.15, 0.35, 0.35, 0.15), pause=3):
     return v
 
 
-def make_sneak_hook(events, feat, win):
-    """velocity_hook for floor_robot.plan_scenes: sneaking frames get stop-and-go steps over the same distance."""
+def make_steps_hook(events, feat, win):
+    """velocity_hook for floor_robot.plan_scenes: slow-step frames get stop-and-go steps over the same distance."""
     dt = 1.0 / float(feat["meta"]["fps"])
     t_win = feat["time_s"][win]
-    sneaks = [(int(np.searchsorted(t_win, e["t0"])), int(np.searchsorted(t_win, e["t1"], side="right")) - 1)
-              for e in events if e["kind"] == "sneak"]
+    steps = [(int(np.searchsorted(t_win, e["t0"])), int(np.searchsorted(t_win, e["t1"], side="right")) - 1)
+              for e in events if e["kind"] == "steps"]
 
     def hook(a0, a1, VX, k):
         VX = VX.copy()
-        for j0, j1 in sneaks:
+        for j0, j1 in steps:
             lo, hi = max(j0, a0), min(j1, a1)
             if hi - lo + 1 < 8:
                 continue
             seg = slice(lo - a0, hi - a0 + 1)
             distance = VX[seg].sum() * dt
             if abs(distance) >= 0.05:  # a few centimetres are not worth stepping
-                VX[seg] = sneak_steps(hi - lo + 1, distance, dt)
+                VX[seg] = stop_and_go(hi - lo + 1, distance, dt)
         return VX
     return hook
 
@@ -252,6 +304,41 @@ def add_turns(sim, events, args, busy=()):
     return shown
 
 
+def add_windups(sim, events, args):
+    """
+    Wind-up before a bolt: in the still stretch right before the run, the robot pulls back against the run direction
+    and comes forward again (one smooth hump, minimum-jerk out and back, up to 1.2 s and --windup-back metres, capped
+    by --gesture-accel and 4x --jerk-max), ending where and when the run starts, so the path stays the same. Changes
+    sim in place; returns [(label, t0, t1)].
+    """
+    t = sim["t"]
+    still = np.abs(sim["v"]) < 0.01
+    shown = []
+    for e in events:
+        idx = np.flatnonzero((t >= e["launch"] - 2.0) & (t <= e["launch"] + 0.5) & still)
+        # the last stretch long enough before the launch (a speed zero crossing in the run itself does not count)
+        runs = [r for r in fc.runs(list(idx)) if t[r[-1]] - t[r[0]] >= 0.6]
+        if not runs:
+            continue
+        run = np.array(runs[-1])
+        run = run[t[run] >= t[run[-1]] - 1.2]
+        length = t[run[-1]] - t[run[0]]
+        half = length / 2
+        back = min(args.windup_back, 0.9 * args.gesture_accel * half ** 2 / 5.774,
+                   0.9 * 4 * args.jerk_max * half ** 3 / 60)
+        cos = np.cos(sim["theta"][run])
+        if length < 0.6 or back < 0.02 or np.abs(cos).min() < 0.9:
+            continue
+        tau = t[run] - t[run[0]]
+        s_x = -e["dir"] * back * np.minimum(fc.min_jerk(tau / half), fc.min_jerk((length - tau) / half))
+        s = s_x / cos  # along the robot's heading, which faces the left/right axis
+        sim["x"][run] += s_x
+        sim["y"][run] += s * np.sin(sim["theta"][run])
+        sim["v"][run] += np.gradient(s, t[run])
+        shown.append(("wind-up", float(t[run[0]]), float(t[run[-1]])))
+    return shown
+
+
 def wiggle(sim, run, amp, freq, label, alpha_max, args, half=False, sign=1.0):
     """
     Add whole wiggle cycles (or, with half, one turn out and back: sin^2) over the still stretch `run` (sample
@@ -287,31 +374,32 @@ def wiggle(sim, run, amp, freq, label, alpha_max, args, half=False, sign=1.0):
 
 def compute_with_events(variant, feat, meas, win, args, events, dt=0.02):
     """
-    Run a Task 2 variant with Task 3: sneaking reshapes the planned velocity (same path), the trajectory is generated
-    (sneaking may use --gesture-accel), then the startle twists, the facing layer's turns around (in the standing time
-    left) and the fidgets are added where the robot stands still. Returns the variant's result with "sim" and
-    "gestures".
+    Run a Task 2 variant with Task 3: slow steps reshape the planned velocity (same path), the trajectory is generated
+    (slow steps may use --gesture-accel), then the startle twists and wind-ups, the facing layer's turns around (in the
+    standing time left) and the fidgets are added where the robot stands still. Returns the variant's result with
+    "sim" and "gestures".
     """
     t_win = feat["time_s"][win]
     in_win = [e for e in events if e["t1"] >= t_win[0] and e["t0"] <= t_win[-1]]
-    args.velocity_hook = make_sneak_hook(in_win, feat, win)
+    args.velocity_hook = make_steps_hook(in_win, feat, win)
     try:
         r = variant.compute(feat, meas, win, args)
     finally:
         args.velocity_hook = None
-    sneaks = [(e["t0"] - 0.2, e["t1"] + 0.4) for e in in_win if e["kind"] == "sneak"]
+    steps = [(e["t0"] - 0.2, e["t1"] + 0.4) for e in in_win if e["kind"] == "steps"]
 
     def limits(ts):
         a, j = np.full(len(ts), args.a_max), np.full(len(ts), args.jerk_max)
-        for w0, w1 in sneaks:
+        for w0, w1 in steps:
             m = (ts >= w0) & (ts <= w1)
             a[m], j[m] = args.gesture_accel, 4 * args.jerk_max
         return a, j
 
     sim = fr.generate_trajectory(t_win, r["X"], r["Y"], args, limits=limits)
-    shown = [("stop-and-go", e["t0"], e["t1"]) for e in in_win if e["kind"] == "sneak"]
+    shown = [("stop-and-go", e["t0"], e["t1"]) for e in in_win if e["kind"] == "steps"]
     # Startle twists first (they belong to a moment), then turning around in the time left, then fidgets
     startles = add_turns(sim, [e for e in in_win if e["kind"] == "startle"], args)
+    startles += add_windups(sim, [e for e in in_win if e["kind"] == "windup"], args)
     busy = [(g0, g1) for _, g0, g1 in startles]
     # Time intervals without Jerry on screen: the robot may turn around during its repositioning moves there
     gone = ~np.isfinite(meas["x_meas"][win])

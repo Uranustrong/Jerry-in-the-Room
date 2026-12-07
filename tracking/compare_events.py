@@ -16,7 +16,7 @@ With --no-facing the names get "_nofacing" (events_nofacing_<mode>.*, *_events_n
 
 Usage (from the project root):
   python tracking/compare_events.py --start 340 --end 400
-  python tracking/compare_events.py --events startle sneak           # only some event kinds
+  python tracking/compare_events.py --events startle steps           # only some event kinds
   python tracking/compare_events.py --no-facing                      # events only
 """
 import argparse
