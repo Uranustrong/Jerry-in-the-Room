@@ -228,5 +228,5 @@ python tracking/compare_events.py --events startle steps       # only some event
 ```
 
 Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
-scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the four stage views:
-plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).
+scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the stage views of
+both variants with Task 3) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).

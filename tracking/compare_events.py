@@ -9,8 +9,8 @@ Mini); the Task 3 modes are checked with a gyro heading, which the facing layer 
 Output in <in>/floor_variants/:
   events_<mode>.json      the detected events (kind, time, direction)
   events_<mode>.md        the events and the score tables
-  events_<mode>.mp4       the clip with the current event, an event timeline, and the stage views: plain Task 2
-                          (top) and with Task 3 (bottom); the gesture or turn the robot performs is shown in each view
+  events_<mode>.mp4       the clip with the current event and an event timeline, next to the stage views of the two
+                          Task 3 modes (back to center, planned); the motion the robot performs is shown in each view
   center_events/, planned_events/   path_*.csv, robot_*.csv (the robot plan), scores_*.json
 With --no-facing the names get "_nofacing" (events_nofacing_<mode>.*, *_events_nofacing/), so both versions coexist.
 
@@ -83,9 +83,10 @@ def timeline_panel(width, height, events, t_win, t_now, args):
 
 
 def render(path, inp, feat, meas, win, results, events, args, panel=360):
+    """The clip and the event timeline on the left, one stage view per mode on the right (two per column)."""
     h, w = (int(v) for v in feat["hw"])
     clip_w, clip_h = 2 * panel, int(round(2 * panel * h / w))
-    width, height = clip_w + 2 * panel, 2 * panel
+    width, height = clip_w + (len(results) + 1) // 2 * panel, 2 * panel
     views = [fc.StageView(args, panel) for _ in results]
     ff = fc.open_writer(path, width, height, feat["meta"]["fps"])
     t_win = feat["time_s"][win]
@@ -176,7 +177,7 @@ def main():
     if not args.no_video:
         video = out_dir / f"{stem}_{args.mode}.mp4"
         print("Rendering video ...")
-        render(video, inp, feat, meas, win, results, events, args)
+        render(video, inp, feat, meas, win, [(n, r) for n, r in results if n.endswith("_events")], events, args)
         print(f"Wrote {video}")
 
 
