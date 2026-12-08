@@ -4,7 +4,7 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 - **Task 1:** track Jerry in the clip with [SAM 2](https://github.com/facebookresearch/sam2), checked
   by a YOLO detector trained on this video.
 - **Task 2:** turn his movement into a path a Scout Mini can drive on the stage.
-- **Task 3:** let the robot face the way Jerry runs, and detect events in his movement (startle, sneaking,
+- **Task 3:** let the robot face the way Jerry runs, and detect events in his movement (startle, wind-up, slow steps,
   gesturing) that change how the robot moves.
 
 ## Layout
@@ -214,18 +214,19 @@ heading: wheel odometry misjudges them.
 | Event | Detected when | Robot motion |
 |---|---|---|
 | startle | he stops dead after running or bolts from standing (real displacement, reliable mask) | a big quick twist on the spot (up to ±20°); after a stop followed by a shiver |
-| sneaking | slow but steady movement for a second or more | stop-and-go steps over the same distance |
-| gesturing | he stands while his body moves (talking, teasing) | fidget: wiggles on the spot for as long as he gestures |
+| slow steps | slow but steady movement for a second or more (sneaking, creeping, pushing something heavy) | stop-and-go steps over the same distance |
+| gesturing | he stands upright while his body moves back and forth (talking, teasing); lying down or peeking does not count | fidget: wiggles on the spot for as long as he gestures |
+| wind-up | he stands upright with his body moving, then runs off fast within a second | pulls back a few cm against the run direction and comes forward again, ending where and when the run starts |
 
 Turns on the spot are symmetric and only happen while the robot stands; the startle twist may use 8 rad/s² and
-sneaking steps 1.5 m/s². With a gyro, the simulated real robot stays within about 7–8 cm of the
+slow steps 1.5 m/s². With a gyro, the simulated real robot stays within about 7–8 cm of the
 plan and on the stage (whole clip).
 
 ```bash
 python tracking/compare_events.py --start 340 --end 400        # back to center / planned, without and with Task 3
-python tracking/compare_events.py --events startle sneak       # only some event kinds (--no-facing: events only)
+python tracking/compare_events.py --events startle steps       # only some event kinds (--no-facing: events only)
 ```
 
 Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
-scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the four stage views:
-plain Task 2 on top, with Task 3 below) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).
+scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the stage views of
+both variants with Task 3) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).
