@@ -6,19 +6,19 @@ the nose towards the audience's right (heading 0) and drives backwards for Jerry
 turns the robot around (180 degrees) where it can, so that it then drives nose first: after a turn, the same path is
 driven with heading + 180 degrees and the opposite sign of the speed.
 
-Where the robot can turn ("chances"), at least as long as the turn takes (about 2.2 s at the turn-rate and
-angular-acceleration limits):
-  - standing still or slow (under turn_speed m/s): the turn may start while the robot is still braking and end while
-    it already speeds up again
-  - between scenes (Jerry out of view): the turn may happen during the repositioning move, which then becomes a curve
-During the turn the robot drives along its turning nose and gets a smooth extra speed term that makes it cover exactly
-the same displacement, so it ends up where the plan is (slow phases: a few cm of curve; between scenes: a visible
-arc, but nobody on screen to match). Turns that would break the speed or acceleration limits or come too close to
-the stage edge are not made. The turns are planned over the whole clip, per movement run (one sideways direction):
-the robot can turn before a run if the pause before it is long enough, and the turns are chosen (dynamic
-programming) to minimise the time it faces away from where it goes next (driving backwards, and standing in view
-just before a run), with a small penalty per turn. Each turn happens early in the pause, so the robot already faces
-the next movement while it waits, and the turns alternate their direction, so the rotation cancels out.
+The robot only turns when nothing is happening, and the turn (about 2.4 s at the turn-rate and angular-acceleration
+limits) must be over before the next movement starts:
+  - while Jerry stands still on screen and the robot stands (never while it drives, not even slowly)
+  - while Jerry is out of view (between scenes): the turn may happen during the repositioning move, which then
+    becomes a curve; nobody sees it
+During the turn the robot covers exactly the same displacement as the plan (standing: a turn on the spot; between
+scenes: an arc), so it ends up where the plan is. Turns that would break the speed or acceleration limits or come too
+close to the stage edge are not made. The turns are planned over the whole clip, per movement run (one sideways
+direction): the robot can turn before a run if the quiet time before it is long enough, and the turns are chosen
+(dynamic programming) to minimise the time it faces away from where it goes next while Jerry is on screen (driving
+backwards, and standing in view just before a visible run), with a penalty per turn so that it does not turn for a
+short run. Each turn happens early in the quiet time, so the robot already faces the next movement while it waits,
+and the turns alternate their direction, so the rotation cancels out.
 
 Needs a gyro on the real robot for the heading: skid-steer wheel odometry misjudges a 180-degree turn
 by tens of degrees, and the robot would then drive off at an angle.
@@ -131,19 +131,23 @@ def plan_turns(runs, sgn, dur, can_turn, start_nose, penalty):
     return sorted(turn_before)
 
 
-def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, run_speed=0.1, margin=0.05, penalty=0.4,
-                 standing=3.0):
+def apply_facing(sim, args, gaps=(), standing=(), blocked=(), stop_speed=0.02, run_speed=0.1, margin=0.25,
+                 penalty=1.0, standing_s=3.0, min_shown=0.5):
     """
-    Turn the robot around where it can (see the module docstring). `gaps` are the time intervals in which Jerry is out
-    of view, `blocked` those of other turns on the spot. Changes sim in place; returns the turns as [(t0, t1)].
-    The plan is split into movement runs (one sideways direction each); before a run, the robot can turn if the pause
-    before it has a long enough stretch that is slow or without Jerry. The turns are chosen over the whole clip to
-    minimise the time the robot faces away from where it goes next (driving backwards, and standing in view just
-    before a run), plus `penalty` seconds per turn so it does not turn for a short twitch. Each turn happens early in
-    the pause, so the robot already faces the next movement while it waits.
+    Turn the robot around where nothing is happening (see the module docstring). `gaps` are the time intervals in
+    which Jerry is out of view, `standing` those in which he stands still on screen, `blocked` those of other turns on
+    the spot. Changes sim in place; returns the turns as [(t0, t1)].
+    The plan is split into movement runs (one sideways direction each); before a run, the robot can turn in a quiet
+    stretch (Jerry out of view, or Jerry standing and the robot standing) that ends at least `margin` seconds before
+    the run is seen. The turns are chosen over the whole clip to minimise the time the robot faces away from where it
+    goes next while Jerry is on screen (driving backwards, and standing in view just before a run that is seen for at
+    least `min_shown` seconds), plus `penalty` seconds per turn. Each turn happens early in the quiet stretch.
     """
     t, dt = sim["t"], sim["t"][1] - sim["t"][0]
-    allowed = np.abs(sim["v"]) < turn_speed
+    allowed = np.zeros(len(t), dtype=bool)
+    for s0, s1 in standing:
+        allowed |= (t >= s0) & (t <= s1)
+    allowed &= np.abs(sim["v"]) < stop_speed  # Jerry stands and so does the robot
     for g0, g1 in gaps:
         allowed |= (t >= g0 + 0.3) & (t <= g1 - 0.3)  # keep a little distance from the frames with Jerry
     for b0, b1 in blocked:
@@ -158,20 +162,24 @@ def apply_facing(sim, args, gaps=(), blocked=(), turn_speed=0.15, run_speed=0.1,
     for g0, g1 in gaps:
         visible &= ~((t >= g0) & (t <= g1))
     # What counts for a run: only what is on screen, i.e. its driving time while Jerry is visible, plus the time
-    # Jerry is visible and standing just before it (up to `standing` s), in which he already faces where he will go.
-    # Repositioning moves while he is out of view do not count (nobody sees which way the robot faces then).
+    # Jerry is visible and standing just before it (up to `standing_s` s), in which he already faces where he will
+    # go, if the run itself is seen for at least `min_shown` s. Repositioning moves while he is out of view do not
+    # count (nobody sees which way the robot faces then).
     dur = []
     for i, (k0, k1) in enumerate(runs):
-        lo = max(runs[i - 1][1] + 1 if i else 0, k0 - int(round(standing / dt)))
-        dur.append((np.sum(visible[k0:k1 + 1]) + np.sum(visible[lo:k0])) * dt)
-    # Where could the robot turn before each run? Early in the latest long enough allowed stretch of the pause before
-    # it, so that it already faces the next movement while it waits (preferably while Jerry is out of view)
-    # The search reaches a little into the neighbouring runs: their slow start / end may overlap the turn
-    reach = int(round(0.4 / dt))
+        shown = np.sum(visible[k0:k1 + 1]) * dt
+        lo = max(runs[i - 1][1] + 1 if i else 0, k0 - int(round(standing_s / dt)))
+        dur.append(shown + (np.sum(visible[lo:k0]) * dt if shown >= min_shown else 0.0))
+    # Where could the robot turn before each run? Early in the latest long enough quiet stretch between the previous
+    # run and the moment this run is seen (its first visible frame; a repositioning move out of view may hold the
+    # turn), so that it already faces the next movement while it waits. Never during a visible movement.
     slots = []
-    for i, (k0, _) in enumerate(runs):
-        lo = max(0, runs[i - 1][1] + 1 - reach) if i else 0
-        hi = min(runs[i][1], k0 + reach)
+    for i, (k0, k1) in enumerate(runs):
+        # from the end of the last run that was seen (moves out of view before this run are quiet time too)
+        before = [e for s, e in runs[:i] if visible[s:e + 1].any()]
+        lo = before[-1] + 1 if before else 0
+        seen = np.flatnonzero(visible[k0:k1 + 1])
+        hi = k0 + seen[0] if len(seen) else k1 + 1
         stretches = [s for s in fc.runs([j for j in range(lo, hi) if allowed[j]]) if len(s) >= n + 2 * pad]
         slots.append(stretches[-1][0] + pad if stretches else None)
     start_nose = float(nose_direction(sim["theta"][0]))

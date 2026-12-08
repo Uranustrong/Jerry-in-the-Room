@@ -140,8 +140,10 @@ The output files stay the same (`masks/`, `jerry_full.csv`, `jerry_full.mp4`).
 
 Reads only the Task 1 output (`outputs/full/`) and turns Jerry's movement into a path for a Scout Mini on a
 3 m wide x 2 m deep stage:
-1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode).
-   Every Task 1 mask counts as Jerry (wrong masks are removed in Task 1, see the YOLO check), and standing-still
+1. **Measure:** Jerry's sideways position and distance from his mask; camera pans are compensated (world mode),
+   also when the camera follows Jerry and what he pushes or carries (a pan does not stop dead while he stays in view).
+   The Task 1 masks count as Jerry, except stretches of 2 s or more whose colour is clearly not his (e.g. the mask
+   on Tom's ears at 349-353 s); short colour changes (motion blur, shadows) do not count. Standing-still
    phases (talking, gesturing) are detected.
 2. **Plan:** the clip is split into movement blocks (at gaps, cuts and standing phases). Within a block the robot
    copies Jerry's movement: no lag, stands still when he does. The plan is made for a real Scout Mini:
@@ -198,14 +200,14 @@ within the Scout Mini limits used here (1 m/s, 1.5 m/s^2, 2 rad/s, 8 rad/s^2 for
 Task 3 changes HOW the robot moves, never WHERE: the robot stays on Jerry's path from Task 2.
 
 **Facing** (`robot_facing.py`): Jerry faces the way he runs, so the robot should drive nose first instead of
-backwards. It turns around (180°, about 2.2 s) where it can: while standing or slow (the turn may start while it
-still brakes and end while it speeds up again) and between scenes, where the repositioning move becomes a curve.
-During a turn it covers the same displacement as the plan, so it ends up on Jerry's path (at most a few cm of curve
-while Jerry is visible). The turns are planned over the whole clip, per movement run: it turns before a run where
-there is a pause long enough (the turn may overlap the slow start and end of the neighbouring movements), early in
-the pause so that it already faces the next movement while it waits, choosing the turns that minimise the time it
-faces away from where it goes next. On the whole clip it drives nose first about 65 % of the time instead of 50 %
-(the rest are quick direction changes without time to turn). The 180° turns need a gyro on the real robot for the heading: wheel odometry misjudges them.
+backwards. It turns around (180°, about 2.4 s) only when nothing is happening: while Jerry stands still and the robot
+stands, or between scenes (Jerry out of view), where the repositioning move becomes a curve. A turn never overlaps a
+movement and is over before the next one starts; during it the robot covers the same displacement as the plan, so it
+stays on Jerry's path. The turns are planned over the whole clip, per movement run, early in the quiet time so that
+the robot already faces the next movement while it waits, choosing the turns that minimise the time it faces away
+from where it goes next on screen. On the whole clip it drives nose first about 58 % of the time instead of 50 % (most
+direction changes come without a quiet moment to turn). The 180° turns need a gyro on the real robot for the
+heading: wheel odometry misjudges them.
 
 **Events** (`robot_events.py`), detected from the Task 2 measurements and Jerry's mask:
 

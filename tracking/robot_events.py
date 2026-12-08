@@ -405,7 +405,10 @@ def compute_with_events(variant, feat, meas, win, args, events, dt=0.02):
     gone = ~np.isfinite(meas["x_meas"][win])
     half = 0.5 / float(feat["meta"]["fps"])
     gaps = [(t_win[r[0]] - half, t_win[r[-1]] + half) for r in fc.runs(list(np.flatnonzero(gone)))]
-    turns = rf.apply_facing(sim, args, gaps=gaps, blocked=busy) if args.facing else []
+    # Time intervals in which Jerry stands still on screen: the robot may turn around there if it stands too
+    standing = [(t_win[r[0]] - half, t_win[r[-1]] + half)
+                for r in fc.runs(list(np.flatnonzero(meas["still"][win] & ~gone)))]
+    turns = rf.apply_facing(sim, args, gaps=gaps, standing=standing, blocked=busy) if args.facing else []
     shown += startles + [("turning around", t0, t1) for t0, t1 in turns]
     shown += add_turns(sim, [e for e in in_win if e["kind"] == "gesture"], args, busy=busy + turns)
     r["sim"] = sim

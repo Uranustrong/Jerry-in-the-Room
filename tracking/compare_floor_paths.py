@@ -103,7 +103,7 @@ def render_grid(path, inp, feat, meas, win, results, args, panel=360):
     legend = legend_panel(clip_w, height - clip_h)
     for j, i in enumerate(win):
         canvas = np.zeros((height, width, 3), np.uint8)
-        frame = fc.clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]))
+        frame = fc.clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]), bool(meas["ignored"][i]))
         canvas[:clip_h, :clip_w] = cv2.resize(frame, (clip_w, clip_h))
         canvas[clip_h:, :clip_w] = legend
         for k, (m, r) in enumerate(results):
