@@ -8,6 +8,8 @@ import math
 import sys
 import time
 
+from playback_sync import PlaybackReceiver, port_number
+
 
 def wrap(angle):
     return math.remainder(angle, math.tau)
@@ -108,6 +110,8 @@ def run_ros(args, plan):
     from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
     from rclpy.signals import SignalHandlerOptions
 
+    playback = None
+
     class Follower(Node):
         def __init__(self):
             super().__init__("scout_plan_follower")
@@ -179,10 +183,31 @@ def run_ros(args, plan):
             fresh = (self.last_odom is not None and now - self.last_odom <= args.odom_timeout
                      and -0.05 <= (self.get_clock().now().nanoseconds - self.stamp_ns) / 1e9
                      <= args.odom_timeout)
+            packet = None
+            if playback is not None:
+                if playback.received_at is not None and now - playback.received_at > args.sync_timeout:
+                    if self.odom_start is not None:
+                        self.stop("playback stream expired; trajectory aborted", failed=True)
+                        return
+                playback.poll(now, self.odom_start is not None, args.sync_timeout)
+                if playback.fault:
+                    self.stop(playback.fault, failed=True)
+                    return
+                packet = playback.latest
+                if packet is None or now - playback.received_at > args.sync_timeout:
+                    return
+                if packet.state == "invalid":
+                    self.stop("restart the playback sender after a seek or speed change", failed=True)
+                    return
+
             if self.odom_start is None:
                 if not fresh or (self.publisher is not None and self.publisher.get_subscription_count() == 0):
                     return
+                if packet is not None and (packet.state != "paused" or packet.position > 0.10):
+                    return
                 self.odom_start = self.pose
+                if playback is not None:
+                    self.get_logger().info("Playback synchronized at start; ready to play")
                 self.started_at = self.last_step = now
             if not fresh:
                 self.stop("odometry expired; trajectory aborted", failed=True)
@@ -190,7 +215,15 @@ def run_ros(args, plan):
             if self.publisher is not None and self.publisher.get_subscription_count() == 0:
                 self.stop("velocity subscriber disconnected; trajectory aborted", failed=True)
                 return
-            elapsed = now - self.started_at
+            if packet is not None and packet.state == "ended":
+                self.stop("video ended")
+                return
+            if packet is not None and packet.state in ("paused", "waiting"):
+                self.v = self.w = 0.0
+                self.last_step = now
+                self.publish()
+                return
+            elapsed = packet.position if packet is not None else now - self.started_at
             ref = plan.sample(elapsed)
             pose = stage_pose(self.pose, self.odom_start, plan.rows[0])
             v, w, distance, yaw_error = tracking_command(ref, pose)
@@ -215,6 +248,8 @@ def run_ros(args, plan):
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     node = None
     try:
+        if args.sync_from:
+            playback = PlaybackReceiver(args.sync_from, args.sync_port)
         node = Follower()
         while rclpy.ok() and (node.stop_at is None or time.monotonic() - node.stop_at < 0.3):
             rclpy.spin_once(node, timeout_sec=0.1)
@@ -231,6 +266,8 @@ def run_ros(args, plan):
             if rclpy.ok() and node.stop_at is None:
                 node.publish()
             node.destroy_node()
+        if playback is not None:
+            playback.close()
         rclpy.try_shutdown()
 
 
@@ -239,6 +276,9 @@ def main():
     parser.add_argument("plan", help="path to robot_world.csv")
     parser.add_argument("--check-plan", action="store_true", help="validate CSV without ROS 2")
     parser.add_argument("--enable-motion", action="store_true", help="publish velocity commands")
+    parser.add_argument("--sync-from", help="video PC IPv4 address or hostname; use the video clock")
+    parser.add_argument("--sync-port", type=port_number, default=5006, help="local UDP playback port")
+    parser.add_argument("--sync-timeout", type=positive, default=0.30, help="playback packet timeout in seconds")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--cmd-topic", default="/cmd_vel")
     parser.add_argument("--rate", type=positive, default=25.0, help="control rate in Hz")

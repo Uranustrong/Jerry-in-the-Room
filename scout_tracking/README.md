@@ -151,3 +151,60 @@ Ctrl+C, and requires a new invocation to restart. At the last timestamp it
 reports the final error without extending the trajectory. Use `--help` for
 limit overrides. The follower tracks a fixed plan and uses odometry for
 feedback. Collision avoidance requires a separate input and planner.
+
+## Synchronize motion to video playback
+
+The video PC is the clock source. The SCOUT PC samples the CSV at the
+latest video position and continues to use local `/odom` for pose feedback.
+Use the same timeline for the video and plan. Video time zero maps to the
+first CSV row. Use a matching video cut if the plan starts partway through
+the original footage.
+
+1. On the video PC (Linux or macOS), start mpv **paused at the beginning**.
+   Use a private, unused local Unix socket path for mpv IPC.
+
+   ```bash
+   mpv --no-config --pause --keep-open=yes \
+     --input-ipc-server="$HOME/.scout-mpv.sock" /path/to/video.mp4
+   ```
+
+2. On the SCOUT PC, allow inbound UDP port 5006 and start the follower.
+   Replace the example IP with the video PC's address. Omit
+   `--enable-motion` for a dry run.
+
+   ```bash
+   python3 scout_tracking/follow_plan.py /path/to/robot_world.csv \
+     --sync-from 192.168.1.41 --enable-motion
+   ```
+
+3. On the video PC, start the bridge in a second terminal. Replace the
+   example IP with the SCOUT PC's address.
+
+   ```bash
+   python3 scout_tracking/playback_sync.py \
+     --ipc "$HOME/.scout-mpv.sock" --host 192.168.1.42
+   ```
+
+4. Wait for **Playback synchronized at start; ready to play** on the SCOUT
+   PC, then use Space in mpv to play or pause. At pause the follower sends
+   zero velocity and clears its command ramp. At resume it samples the
+   current video time and ramps up from zero. The follower ends at the
+   plan or video end. With no `--sync-from`, the original elapsed-time
+   mode is used.
+
+Playback sync v1 is a separate UDP stream from camera pose. Each datagram
+contains a UTF-8 JSON object with integer `version: 1`, a 32-character
+hexadecimal `session` ID, increasing integer `seq`, `position_s` in seconds,
+and `state` (`waiting`, `paused`, `playing`, `ended`, or `invalid`).
+The bridge samples mpv at approximately 25 Hz. The SCOUT PC accepts packets
+from the configured source IP and uses its local monotonic time for a
+receive watchdog. The two PCs do not need synchronized wall clocks.
+The video clock is sampled as received, so there is a delay from mpv
+sampling, transport, the control loop and chassis response.
+
+Playback must run at 1×. Seeking or changing speed invalidates the
+sender session. A sender restart, an unexpected position jump or a stream
+timeout after arming aborts the run and sends zero velocity. Reposition
+the robot and restart from the paused video start after an abort.
+Use the same trusted LAN as the camera stream. For testing on one PC,
+set `--sync-from` and `--host` to `127.0.0.1`.
