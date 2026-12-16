@@ -8,7 +8,7 @@ import math
 import sys
 import time
 
-from playback_sync import PlaybackReceiver, port_number
+from playback_sync import PlaybackReceiver, port_number, sync_log
 
 
 def wrap(angle):
@@ -101,7 +101,15 @@ def positive(value):
     return number
 
 
-def run_ros(args, plan):
+CONTROL_LOG_COLUMNS = (
+    "session", "seq", "video_time_s", "video_state", "poll_unix_ns", "decision_unix_ns",
+    "poll_to_decision_ms", "event", "published", "command_v_m_s", "command_w_rad_s",
+    "ref_x_m", "ref_y_m", "ref_yaw_rad", "odom_x_m", "odom_y_m", "odom_yaw_rad",
+    "odom_v_m_s", "odom_w_rad_s", "odom_stamp_ros_ns",
+)
+
+
+def run_ros(args, plan, log):
     import rclpy
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry
@@ -121,6 +129,7 @@ def run_ros(args, plan):
             self.subscription = self.create_subscription(Odometry, args.odom_topic, self.on_odom, qos)
             self.timer = self.create_timer(1 / args.rate, self.step, clock=Clock(clock_type=ClockType.STEADY_TIME))
             self.pose = None
+            self.odom_velocity = (None, None)
             self.odom_start = None
             self.frames = None
             self.stamp_ns = None
@@ -156,6 +165,9 @@ def run_ros(args, plan):
             x, y, z, w = (value / norm for value in (q.x, q.y, q.z, q.w))
             yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
             self.pose = (p.x, p.y, yaw)
+            if log is not None:
+                twist = msg.twist.twist
+                self.odom_velocity = (twist.linear.x, twist.angular.z)
             self.frames = frames
             self.stamp_ns = stamp_ns
             self.last_odom = time.monotonic()
@@ -167,13 +179,35 @@ def run_ros(args, plan):
                 msg.angular.z = w
                 self.publisher.publish(msg)
 
+        def command(self, v, w, event):
+            decision_ns = time.time_ns() if log is not None else None
+            decision_monotonic = time.monotonic() if log is not None else None
+            self.publish(v, w)
+            if log is None:
+                return
+            packet = playback.latest
+            sample = (packet.session, packet.seq, packet.position, packet.state,
+                      playback.received_unix_ns, decision_ns,
+                      (decision_monotonic - playback.received_at) * 1000) if packet is not None else (
+                          None, None, None, None, None, decision_ns, None)
+            if self.odom_start is not None and packet is not None:
+                ref = plan.sample(packet.position)
+                target = (ref.x, ref.y, ref.yaw)
+                pose = stage_pose(self.pose, self.odom_start, plan.rows[0])
+            else:
+                target = pose = (None, None, None)
+            log.writerow((*sample, event, int(self.publisher is not None), v, w,
+                          *target, *pose, *self.odom_velocity, self.stamp_ns))
+
         def stop(self, reason, failed=False):
             if self.stop_at is None:
                 self.stop_at = time.monotonic()
                 self.failed = failed
-                log = self.get_logger().error if failed else self.get_logger().info
-                log(reason)
-            self.publish()
+                report = self.get_logger().error if failed else self.get_logger().info
+                report(reason)
+                self.command(0.0, 0.0, reason)
+            else:
+                self.publish()
 
         def step(self):
             now = time.monotonic()
@@ -221,7 +255,7 @@ def run_ros(args, plan):
             if packet is not None and packet.state in ("paused", "waiting"):
                 self.v = self.w = 0.0
                 self.last_step = now
-                self.publish()
+                self.command(0.0, 0.0, packet.state)
                 return
             elapsed = packet.position if packet is not None else now - self.started_at
             ref = plan.sample(elapsed)
@@ -238,7 +272,7 @@ def run_ros(args, plan):
             self.last_step = now
             self.v += limit(limit(v, args.max_v) - self.v, args.max_accel * dt)
             self.w += limit(limit(w, args.max_w) - self.w, args.max_yaw_accel * dt)
-            self.publish(self.v, self.w)
+            self.command(self.v, self.w, "tracking")
             if now - self.last_log >= 1:
                 self.last_log = now
                 self.get_logger().info(f"t={elapsed:.2f}/{plan.duration:.2f} s "
@@ -278,6 +312,7 @@ def main():
     parser.add_argument("--enable-motion", action="store_true", help="publish velocity commands")
     parser.add_argument("--sync-from", help="video PC IPv4 address or hostname; use the video clock")
     parser.add_argument("--sync-port", type=port_number, default=5006, help="local UDP playback port")
+    parser.add_argument("--sync-log", help="new CSV file for playback and control decisions")
     parser.add_argument("--sync-timeout", type=positive, default=0.30, help="playback packet timeout in seconds")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--cmd-topic", default="/cmd_vel")
@@ -290,6 +325,8 @@ def main():
     parser.add_argument("--max-accel", type=positive, default=1.0, help="linear acceleration limit in m/s²")
     parser.add_argument("--max-yaw-accel", type=positive, default=4.0, help="angular acceleration limit in rad/s²")
     args = parser.parse_args()
+    if args.sync_log and not args.sync_from:
+        parser.error("--sync-log requires --sync-from")
     try:
         plan = Plan(args.plan)
         if args.check_plan:
@@ -297,7 +334,8 @@ def main():
             print(f"{len(plan.rows)} samples, {plan.duration:.3f} s, "
                   f"start x={first.x:.3f} m, y={first.y:.3f} m, yaw={first.yaw:.3f} rad")
             return 0
-        return run_ros(args, plan)
+        with sync_log(args.sync_log, CONTROL_LOG_COLUMNS) as log:
+            return run_ros(args, plan, log)
     except ImportError as exc:
         print(f"Source the ROS 2 environment before running the follower: {exc}", file=sys.stderr)
         return 1

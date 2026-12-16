@@ -208,3 +208,29 @@ timeout after arming aborts the run and sends zero velocity. Reposition
 the robot and restart from the paused video start after an abort.
 Use the same trusted LAN as the camera stream. For testing on one PC,
 set `--sync-from` and `--host` to `127.0.0.1`.
+
+### Record synchronization on both PCs
+
+Add `--sync-log video-sync.csv` to the video PC's `playback_sync.py`
+command and `--sync-log scout-sync.csv` to the SCOUT PC's
+`follow_plan.py` command. Choose new filenames per run. Existing CSVs
+are protected from overwrite. The logs also work with a dry run. In that
+case the SCOUT log has `published=0`.
+
+Copy both logs to the same machine and join on `(session, seq)`. The
+video log has one row per datagram sent, and the SCOUT log has one row
+per tracking or hold decision plus the terminal decision. A packet may
+be used on more than one tick. A sent sequence absent from the SCOUT
+log may have been superseded before use, skipped while waiting to arm,
+or lost on the network.
+
+| Question | What to compare |
+|---|---|
+| When did SCOUT act on the video state? | For each sequence's first use, subtract `send_unix_ns` from `decision_unix_ns` and divide by 1,000,000 for milliseconds. Synchronize both PC clocks first and verify their offset is small relative to the delay being measured. |
+| How much time passed on the SCOUT PC before the decision? | `poll_to_decision_ms` uses a local monotonic clock and includes reuse of a sample on subsequent ticks. `poll_unix_ns` records the application observing the packet, after any network and socket queue delays. |
+| What happened at pause or resume? | Find the first `paused` video row and the first corresponding `paused` SCOUT decision with zero command. After resume, inspect `tracking` rows and the velocity ramp. Use `odom_v_m_s` and `odom_w_rad_s` to inspect when the reported motion settles or resumes. |
+| How closely did the robot follow the trajectory? | Compare `ref_*` with `odom_*` on each SCOUT row. Both poses use stage coordinates. `odom_stamp_ros_ns` identifies the odometry message used. |
+
+These timestamps measure software synchronization and odometry feedback.
+To measure screen-to-chassis delay, use a single camera that sees both
+the display and the robot.

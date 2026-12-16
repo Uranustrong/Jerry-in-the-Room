@@ -1,12 +1,25 @@
 """Broadcast mpv playback state over UDP or receive it on the SCOUT PC."""
 
 import argparse
+import csv
 from dataclasses import dataclass
 import json
 import math
 import socket
 import time
 import uuid
+from contextlib import contextmanager
+
+
+@contextmanager
+def sync_log(path, columns):
+    if path is None:
+        yield None
+        return
+    with open(path, "x", newline="", encoding="utf-8", buffering=1) as file:
+        writer = csv.writer(file)
+        writer.writerow(columns)
+        yield writer
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,7 @@ class PlaybackReceiver:
             raise
         self.latest = None
         self.received_at = None
+        self.received_unix_ns = None
         self.fault = None
 
     def poll(self, now, armed, timeout):
@@ -69,6 +83,7 @@ class PlaybackReceiver:
             if armed and packet.state == "invalid":
                 self.fault = "playback seek or speed change detected"
             self.latest, self.received_at = packet, now
+            self.received_unix_ns = time.time_ns()
 
     def close(self):
         self.socket.close()
@@ -132,16 +147,22 @@ def main():
     parser.add_argument("--ipc", required=True, help="local mpv Unix socket")
     parser.add_argument("--host", required=True, help="SCOUT PC IPv4 address or hostname")
     parser.add_argument("--port", type=port_number, default=5006)
+    parser.add_argument("--sync-log", help="new CSV file for transmitted video samples")
     args = parser.parse_args()
     try:
         destination = (socket.gethostbyname(args.host), args.port)
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as ipc, socket.socket(
-            socket.AF_INET, socket.SOCK_DGRAM
-        ) as udp:
+        columns = ("session", "seq", "video_time_s", "video_state", "send_unix_ns")
+        with (sync_log(args.sync_log, columns) as log,
+              socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as ipc,
+              socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp):
             ipc.settimeout(0.25)
             ipc.connect(args.ipc)
             for payload in mpv_packets(ipc):
+                sent_ns = time.time_ns()
                 udp.sendto(payload, destination)
+                if log is not None:
+                    packet = Playback.decode(payload)
+                    log.writerow((packet.session, packet.seq, packet.position, packet.state, sent_ns))
     except KeyboardInterrupt:
         return 0
     except (OSError, ValueError) as exc:
