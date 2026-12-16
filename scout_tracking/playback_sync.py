@@ -12,11 +12,15 @@ from contextlib import contextmanager
 
 
 @contextmanager
-def sync_log(path, columns):
+def sync_log(path, columns, *, overwrite=False):
     if path is None:
         yield None
         return
-    with open(path, "x", newline="", encoding="utf-8", buffering=1) as file:
+    try:
+        file = open(path, "w" if overwrite else "x", newline="", encoding="utf-8", buffering=1)
+    except FileExistsError as exc:
+        raise ValueError(f"Sync log already exists: {path}. Use --overwrite to replace it.") from exc
+    with file:
         writer = csv.writer(file)
         writer.writerow(columns)
         yield writer
@@ -147,12 +151,15 @@ def main():
     parser.add_argument("--ipc", required=True, help="local mpv Unix socket")
     parser.add_argument("--host", required=True, help="SCOUT PC IPv4 address or hostname")
     parser.add_argument("--port", type=port_number, default=5006)
-    parser.add_argument("--sync-log", help="new CSV file for transmitted video samples")
+    parser.add_argument("--sync-log", help="CSV file for transmitted video samples")
+    parser.add_argument("--overwrite", action="store_true", help="replace an existing sync CSV")
     args = parser.parse_args()
+    if args.overwrite and not args.sync_log:
+        parser.error("--overwrite requires --sync-log")
     try:
         destination = (socket.gethostbyname(args.host), args.port)
         columns = ("session", "seq", "video_time_s", "video_state", "send_unix_ns")
-        with (sync_log(args.sync_log, columns) as log,
+        with (sync_log(args.sync_log, columns, overwrite=args.overwrite) as log,
               socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as ipc,
               socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp):
             ipc.settimeout(0.25)

@@ -213,9 +213,11 @@ set `--sync-from` and `--host` to `127.0.0.1`.
 
 Add `--sync-log video-sync.csv` to the video PC's `playback_sync.py`
 command and `--sync-log scout-sync.csv` to the SCOUT PC's
-`follow_plan.py` command. Choose new filenames per run. Existing CSVs
-are protected from overwrite. The logs also work with a dry run. In that
-case the SCOUT log has `published=0`.
+`follow_plan.py` command. To reuse an existing filename, add `--overwrite` to
+the command on that PC. For example, use
+`--sync-log scout-sync.csv --overwrite` on the SCOUT PC.
+This replaces the previous log with the current run. The logs also work
+with a dry run, where the SCOUT log has `published=0`.
 
 Copy both logs to the same machine and join on `(session, seq)`. The
 video log has one row per datagram sent, and the SCOUT log has one row

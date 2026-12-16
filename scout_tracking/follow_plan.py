@@ -5,6 +5,7 @@ from bisect import bisect_right
 import csv
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import sys
 import time
 
@@ -312,7 +313,8 @@ def main():
     parser.add_argument("--enable-motion", action="store_true", help="publish velocity commands")
     parser.add_argument("--sync-from", help="video PC IPv4 address or hostname; use the video clock")
     parser.add_argument("--sync-port", type=port_number, default=5006, help="local UDP playback port")
-    parser.add_argument("--sync-log", help="new CSV file for playback and control decisions")
+    parser.add_argument("--sync-log", help="CSV file for playback and control decisions")
+    parser.add_argument("--overwrite", action="store_true", help="replace an existing sync CSV")
     parser.add_argument("--sync-timeout", type=positive, default=0.30, help="playback packet timeout in seconds")
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--cmd-topic", default="/cmd_vel")
@@ -325,6 +327,8 @@ def main():
     parser.add_argument("--max-accel", type=positive, default=1.0, help="linear acceleration limit in m/s²")
     parser.add_argument("--max-yaw-accel", type=positive, default=4.0, help="angular acceleration limit in rad/s²")
     args = parser.parse_args()
+    if args.overwrite and not args.sync_log:
+        parser.error("--overwrite requires --sync-log")
     if args.sync_log and not args.sync_from:
         parser.error("--sync-log requires --sync-from")
     try:
@@ -334,7 +338,11 @@ def main():
             print(f"{len(plan.rows)} samples, {plan.duration:.3f} s, "
                   f"start x={first.x:.3f} m, y={first.y:.3f} m, yaw={first.yaw:.3f} rad")
             return 0
-        with sync_log(args.sync_log, CONTROL_LOG_COLUMNS) as log:
+        if args.overwrite:
+            log_path = Path(args.sync_log)
+            if log_path.exists() and log_path.samefile(args.plan):
+                raise ValueError("The sync log must be a different file from the trajectory CSV.")
+        with sync_log(args.sync_log, CONTROL_LOG_COLUMNS, overwrite=args.overwrite) as log:
             return run_ros(args, plan, log)
     except ImportError as exc:
         print(f"Source the ROS 2 environment before running the follower: {exc}", file=sys.stderr)
