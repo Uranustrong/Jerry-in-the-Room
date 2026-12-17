@@ -236,3 +236,34 @@ or lost on the network.
 These timestamps measure software synchronization and odometry feedback.
 To measure screen-to-chassis delay, use a single camera that sees both
 the display and the robot.
+
+### Analyze a recorded run
+
+On a machine with both logs and Matplotlib installed, run:
+
+```bash
+python3 -m pip install matplotlib
+python3 scout_tracking/analyze_sync.py video-sync.csv scout-sync.csv \
+  --output sync-analysis.png
+```
+
+The tool prints the median, 95th percentile, and maximum delay for the
+first SCOUT decision per matching `(session, seq)`. It also reports each
+pause and resume from the first video packet in the new state to the first
+corresponding control decision and to the first observed odometry response.
+The plot shows the delay over time, commanded and reported velocities, and
+the three timestamps for each transition. Use `--session SESSION_ID` if
+both logs contain multiple common sessions.
+
+By default, the odometry counts as moving when the absolute linear speed
+exceeds 0.02 m/s or the absolute yaw rate exceeds 0.05 rad/s. Adjust these
+with `--linear-threshold` and `--angular-threshold` to match your base.
+The tool requires a change from the odometry state at the first control
+decision and a newer odometry sample. It reports no physical response time
+for a dry run, an already-stopped pause, or a transition without a qualifying
+measurement. The initial paused state is setup. When the plan holds
+position after resume, the odometry response includes that planned wait.
+These timings begin when
+the video PC sends the first packet carrying the new state. Synchronize
+the PC clocks for cross-machine timing, and use a camera observing both
+the display and vehicle to measure physical screen-to-chassis delay.
