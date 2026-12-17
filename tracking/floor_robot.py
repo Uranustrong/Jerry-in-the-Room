@@ -300,8 +300,13 @@ def simulate(t_ref, X_ref, Y_ref, args):
 # ---------- Executability ----------
 
 def body_clearance(x, y, th, args):
-    """Smallest distance (m) from the robot's footprint to the stage edge (negative = partly off the stage)."""
+    """
+    Smallest distance (m) from the robot's footprint to the stage edge (negative = partly off the stage); with
+    --edge-margin (only the centre has to stay on the stage) from the robot's centre instead.
+    """
     width, depth = fc.stage_size(args)
+    if getattr(args, "edge_margin", None) is not None:
+        return np.minimum.reduce([x, width - x, y, depth - y])
     c, s = np.cos(th), np.sin(th)
     half_x = 0.5 * (fc.ROBOT_LENGTH * np.abs(c) + fc.ROBOT_WIDTH * np.abs(s))
     half_y = 0.5 * (fc.ROBOT_LENGTH * np.abs(s) + fc.ROBOT_WIDTH * np.abs(c))
@@ -424,12 +429,13 @@ EXEC_HELP = {
     "turning_rad_per_min": "total turning per minute: wheel slip while turning is invisible to odometry, so less "
                            "turning = less drift on the real robot",
     "forward_backward_switches_per_min": "changes between driving forwards and backwards per minute",
-    "min_clearance_cm": "closest the planned footprint gets to the stage edge",
+    "min_clearance_cm": "closest the planned footprint (with --edge-margin: centre) gets to the stage edge",
     "exec_error_rms_cm": "simulated real robot (latency, motor lag, deadzone, wheel slip): typical distance from "
                          "the plan (median over runs)",
     "exec_error_max_p95_cm": "largest distance from the plan (95th percentile over runs)",
     "exec_error_end_p95_cm": "distance from the plan at the end (95th percentile over runs)",
-    "exec_min_clearance_cm": "closest the simulated real robot's footprint gets to the stage edge (worst run)",
+    "exec_min_clearance_cm": "closest the simulated real robot's footprint (with --edge-margin: centre) gets to the "
+                             "stage edge (worst run)",
     "exec_runs_off_stage_pct": "runs in which the simulated real robot leaves the stage (must be 0)",
     "exec_lag_s": "delay of the simulated real robot behind the plan (latency is compensated by --lead)",
 }

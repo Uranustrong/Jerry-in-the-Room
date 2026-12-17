@@ -60,7 +60,8 @@ def turn_move(sim, i0, rates, args, min_clearance=0.1):
     The window i0 .. i0+len(rates)-1 of sim with a turn by sum(rates)*dt that covers the same displacement as the
     plan: the robot moves along its turning nose (the plan's speed projected onto it) plus a smooth extra speed
     c1*b*cos(theta) + c2*b*sin(theta) (b = sin^2 bump, zero at both ends) that closes the gap. Returns (v, theta, w,
-    x, y) for the window, or None if it would break the limits or come closer than min_clearance to the stage edge.
+    x, y) for the window, or None if it would break the limits or come closer than min_clearance (with --edge-margin:
+    the robot's centre closer than that) to the stage edge.
     """
     t, dt = sim["t"], sim["t"][1] - sim["t"][0]
     n = len(rates)
@@ -84,7 +85,7 @@ def turn_move(sim, i0, rates, args, min_clearance=0.1):
     a_max = max(args.a_max, getattr(args, "gesture_accel", args.a_max))
     w = sim["w"][w_] + rates  # with what the robot already turns (depth diagonals)
     if (np.abs(v).max() > args.v_max or accel.max() / dt > 1.1 * a_max or np.abs(w).max() > 1.02 * args.w_max
-            or fr.body_clearance(x, y, th, args).min() < min_clearance):
+            or fr.body_clearance(x, y, th, args).min() < (args.edge_margin or min_clearance)):
         return None
     return v, th, w, x, y
 

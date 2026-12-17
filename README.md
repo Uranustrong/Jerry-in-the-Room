@@ -177,6 +177,12 @@ Outputs in `outputs/full/floor_variants/`:
 Options: `--mode screen` (ignore camera motion), `--stage-width`, `--stage-depth`, `--v-max`, `--a-max`,
 `--exec-runs`, `--exec-heading gyro`. The first run caches the features (a few minutes).
 
+By default the whole robot body stays on the stage (its centre keeps half the robot's diagonal + `--safety` +
+`--drift-margin` from the edge). With `--edge-margin 0.15` only the centre has to stay on the stage (0.15 m +
+`--drift-margin` from the edge) and the body may reach over the edge (up to about 12 cm while the robot is turned):
+the robot uses much more of the stage. The outputs handed over for the robot were made with
+`--v-max 1.5 --a-max 1.5 --edge-margin 0.15` (bigger and faster movements, same timing as the video).
+
 ### The robot plan: `robot_world.csv`
 
 The result for the robot side, one row every 0.04 s (25 Hz):
