@@ -226,6 +226,9 @@ def add_common_args(p):
     p.add_argument("--stage-width", type=float, default=3.0, help="stage width in metres (left to right)")
     p.add_argument("--stage-depth", type=float, default=2.0, help="stage depth in metres (audience to screen)")
     p.add_argument("--safety", type=float, default=0.05, help="extra distance from the stage edge in metres")
+    p.add_argument("--edge-margin", type=float, default=None,
+                   help="keep only the robot's centre this far (m) inside the stage edge and let its body reach over "
+                        "it (default: the whole body stays on the stage, with --safety)")
     p.add_argument("--v-max", type=float, default=1.0, help="robot speed limit in m/s")
     p.add_argument("--a-max", type=float, default=1.0, help="robot acceleration limit in m/s^2")
     p.add_argument("--w-max", type=float, default=2.0, help="robot turn-rate limit in rad/s")
@@ -274,9 +277,12 @@ def stage_centre(args):
 def workspace(args):
     """
     Area the robot's centre may use, as (lo, hi) arrays of (x, y): the stage minus half the robot's diagonal
-    and a safety margin on every side.
+    and a safety margin on every side, or minus --edge-margin if only the centre has to stay on the stage.
     """
-    margin = np.hypot(ROBOT_LENGTH, ROBOT_WIDTH) / 2 + args.safety
+    if getattr(args, "edge_margin", None) is not None:
+        margin = args.edge_margin
+    else:
+        margin = np.hypot(ROBOT_LENGTH, ROBOT_WIDTH) / 2 + args.safety
     return np.array([margin, margin]), stage_size(args) - margin
 
 
