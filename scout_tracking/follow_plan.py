@@ -2,6 +2,7 @@
 
 import argparse
 from bisect import bisect_right
+from collections import deque
 import csv
 from dataclasses import dataclass, replace
 import math
@@ -79,6 +80,35 @@ def stage_pose(odom_pose, odom_start, stage_start):
             wrap(yaw + angle))
 
 
+def interpolate_odom(history, timestamp):
+    """Interpolate a local monotonic timestamp within recent odometry."""
+    if not history or timestamp < history[0][0]:
+        return None
+    if timestamp >= history[-1][0]:
+        return history[-1][1]
+    samples = list(history)
+    for (t0, first), (t1, second) in zip(samples, samples[1:]):
+        if t0 <= timestamp <= t1:
+            fraction = (timestamp - t0) / (t1 - t0)
+            return (first[0] + fraction * (second[0] - first[0]),
+                    first[1] + fraction * (second[1] - first[1]),
+                    wrap(first[2] + fraction * wrap(second[2] - first[2])))
+    return None
+
+
+def correct_pose(predicted, measured, gain, position_gate, yaw_gate):
+    """Bound each visual correction and reject inconsistent observations."""
+    dx, dy = measured[0] - predicted[0], measured[1] - predicted[1]
+    distance = math.hypot(dx, dy)
+    yaw_error = wrap(measured[2] - predicted[2])
+    if distance > position_gate or abs(yaw_error) > yaw_gate:
+        return None, distance, yaw_error
+    fraction = min(gain, 0.03 / distance) if distance else gain
+    corrected = (predicted[0] + fraction * dx, predicted[1] + fraction * dy,
+                 wrap(predicted[2] + limit(gain * yaw_error, 0.04)))
+    return corrected, distance, yaw_error
+
+
 def tracking_command(ref, pose):
     """Return signed velocity commands and pose errors for a skid-steer base."""
     x, y, yaw = pose
@@ -108,6 +138,9 @@ CONTROL_LOG_COLUMNS = (
     "poll_to_decision_ms", "event", "published", "command_v_m_s", "command_w_rad_s",
     "ref_x_m", "ref_y_m", "ref_yaw_rad", "odom_x_m", "odom_y_m", "odom_yaw_rad",
     "odom_v_m_s", "odom_w_rad_s", "odom_stamp_ros_ns",
+    "vision_status", "vision_session", "vision_seq", "vision_x_m", "vision_y_m", "vision_yaw_rad",
+    "vision_position_innovation_m", "vision_yaw_innovation_rad",
+    "uncorrected_x_m", "uncorrected_y_m", "uncorrected_yaw_rad",
 )
 
 
@@ -135,6 +168,13 @@ def run_ros(args, plan, log):
             self.odom_velocity = (None, None)
             self.odom_start = None
             self.stage_anchor = plan.rows[0]
+            self.vision_odom_anchor = None
+            self.initial_odom_anchor = None
+            self.initial_stage_anchor = None
+            self.odom_history = deque()
+            self.last_vision_packet = None
+            self.vision_status = "disabled" if vision is None else "initializing"
+            self.vision_innovation = (None, None)
             self.initializing = False
             self.settle_start = None
             self.frames = None
@@ -177,6 +217,10 @@ def run_ros(args, plan, log):
             self.frames = frames
             self.stamp_ns = stamp_ns
             self.last_odom = time.monotonic()
+            if vision is not None:
+                self.odom_history.append((self.last_odom, self.pose))
+                while len(self.odom_history) > 1 and self.odom_history[1][0] < self.last_odom - args.vision_latency - 1:
+                    self.odom_history.popleft()
 
         def publish(self, v=0.0, w=0.0):
             if self.publisher is not None:
@@ -199,15 +243,19 @@ def run_ros(args, plan, log):
             if self.odom_start is not None and packet is not None:
                 ref = plan.sample(packet.position)
                 target = (ref.x, ref.y, ref.yaw)
-                pose = stage_pose(self.pose, self.odom_start, self.stage_anchor)
+                pose = self.estimated_pose()
             elif vision is not None and self.initializing:
                 initial = plan.rows[0]
                 target = (initial.x, initial.y, initial.yaw)
                 pose = (None, None, None)
             else:
                 target = pose = (None, None, None)
+            camera = (vision.session, vision.seq, *(vision.pose or (None, None, None))) if vision else (None,) * 5
+            uncorrected = (stage_pose(self.pose, self.initial_odom_anchor, self.initial_stage_anchor)
+                           if self.initial_odom_anchor is not None else (None, None, None))
             log.writerow((*sample, event, int(self.publisher is not None), v, w,
-                          *target, *pose, *self.odom_velocity, self.stamp_ns))
+                          *target, *pose, *self.odom_velocity, self.stamp_ns,
+                          self.vision_status, *camera, *self.vision_innovation, *uncorrected))
 
         def stop(self, reason, failed=False):
             if self.stop_at is None:
@@ -218,6 +266,45 @@ def run_ros(args, plan, log):
                 self.command(0.0, 0.0, reason)
             else:
                 self.publish()
+
+        def estimated_pose(self):
+            anchor = self.vision_odom_anchor if self.vision_odom_anchor is not None else self.odom_start
+            return stage_pose(self.pose, anchor, self.stage_anchor)
+
+        def update_vision(self, now):
+            # Never apply a correction twice for a repeated control tick.
+            if vision.session_changed:
+                self.vision_status = "session_changed"
+                self.stop("camera session changed; recalibration required", failed=True)
+                return
+            if vision.received_at is None or now - vision.received_at > args.vision_timeout or vision.pose is None:
+                self.vision_status = "odometry_only"
+                self.vision_innovation = (None, None)
+                return
+            key = (vision.session, vision.seq)
+            if key == self.last_vision_packet:
+                return
+            self.last_vision_packet = key
+            self.vision_innovation = (None, None)
+            if not within_stage(vision.pose, args.stage_width, args.stage_depth, 0):
+                self.vision_status = "rejected_outside_stage"
+                return
+            sample = interpolate_odom(self.odom_history, vision.received_at - args.vision_latency)
+            if sample is None:
+                self.vision_status = "missing_odom_history"
+                return
+            predicted = stage_pose(sample, self.vision_odom_anchor, self.stage_anchor)
+            corrected, distance, yaw_error = correct_pose(
+                predicted, vision.pose, args.vision_gain, args.vision_position_gate, args.vision_yaw_gate)
+            self.vision_innovation = (distance, yaw_error)
+            if corrected is None:
+                self.vision_status = "rejected_innovation"
+                return
+            # Re-anchor at the odometry sample corresponding to the observation.
+            # Subsequent odometry motion is transformed by the corrected alignment.
+            self.vision_odom_anchor = sample
+            self.stage_anchor = replace(self.stage_anchor, x=corrected[0], y=corrected[1], yaw=corrected[2])
+            self.vision_status = "fused"
 
         def initialize_from_vision(self, now):
             if vision.received_at is None or now - vision.received_at > args.vision_timeout or vision.pose is None:
@@ -258,7 +345,7 @@ def run_ros(args, plan, log):
             fresh = (self.last_odom is not None and now - self.last_odom <= args.odom_timeout
                      and -0.05 <= (self.get_clock().now().nanoseconds - self.stamp_ns) / 1e9
                      <= args.odom_timeout)
-            if vision is not None and self.odom_start is None:
+            if vision is not None:
                 vision.poll()
             packet = None
             if playback is not None:
@@ -291,6 +378,12 @@ def run_ros(args, plan, log):
                 if vision is not None and not self.initialize_from_vision(now):
                     return
                 self.odom_start = self.pose
+                self.initial_odom_anchor = self.pose
+                self.initial_stage_anchor = self.stage_anchor
+                if vision is not None:
+                    self.vision_odom_anchor = self.pose
+                    self.last_vision_packet = (vision.session, vision.seq)
+                    self.vision_status = "fused"
                 if playback is not None:
                     self.get_logger().info("Playback synchronized at start; ready to play")
                 self.started_at = self.last_step = now
@@ -300,6 +393,10 @@ def run_ros(args, plan, log):
             if self.publisher is not None and self.publisher.get_subscription_count() == 0:
                 self.stop("velocity subscriber disconnected; trajectory aborted", failed=True)
                 return
+            if vision is not None:
+                self.update_vision(now)
+                if self.stop_at is not None:
+                    return
             if packet is not None and packet.state == "ended":
                 self.stop("video ended")
                 return
@@ -310,7 +407,7 @@ def run_ros(args, plan, log):
                 return
             elapsed = packet.position if packet is not None else now - self.started_at
             ref = plan.sample(elapsed)
-            pose = stage_pose(self.pose, self.odom_start, self.stage_anchor)
+            pose = self.estimated_pose()
             v, w, distance, yaw_error = tracking_command(ref, pose)
             if distance > args.max_error or abs(yaw_error) > args.max_yaw_error:
                 self.stop(f"tracking error too large at {elapsed:.2f} s: "
@@ -328,7 +425,7 @@ def run_ros(args, plan, log):
                 self.last_log = now
                 self.get_logger().info(f"t={elapsed:.2f}/{plan.duration:.2f} s "
                                        f"error={distance:.3f} m, {yaw_error:.3f} rad "
-                                       f"command={self.v:.3f} m/s, {self.w:.3f} rad/s")
+                                       f"command={self.v:.3f} m/s, {self.w:.3f} rad/s vision={self.vision_status}")
 
     rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
     node = None
@@ -370,10 +467,14 @@ def main():
     parser.add_argument("--sync-log", help="CSV file for playback and control decisions")
     parser.add_argument("--overwrite", action="store_true", help="replace an existing sync CSV")
     parser.add_argument("--sync-timeout", type=positive, default=0.30, help="playback packet timeout in seconds")
-    parser.add_argument("--vision-from", help="camera PC IPv4 address; automatically align to the first plan pose")
+    parser.add_argument("--vision-from", help="camera PC IPv4 address; initialize and continuously correct stage pose")
     parser.add_argument("--vision-port", type=port_number, default=5005)
     parser.add_argument("--vision-marker-id", type=int, choices=range(50), default=0)
     parser.add_argument("--vision-timeout", type=positive, default=0.30)
+    parser.add_argument("--vision-gain", type=positive, default=0.2, help="fraction of each accepted visual innovation")
+    parser.add_argument("--vision-position-gate", type=positive, default=0.35, help="maximum visual position innovation (m)")
+    parser.add_argument("--vision-yaw-gate", type=positive, default=0.6, help="maximum visual heading innovation (rad)")
+    parser.add_argument("--vision-latency", type=float, default=0.0, help="estimated camera-to-receiver latency (s)")
     parser.add_argument("--stage-width", type=positive, default=3.0)
     parser.add_argument("--stage-depth", type=positive, default=2.0)
     parser.add_argument("--stage-margin", type=positive, default=0.45, help="minimum robot center distance from edge (m)")
@@ -390,6 +491,10 @@ def main():
     parser.add_argument("--max-accel", type=positive, default=1.6, help="linear acceleration limit in m/s²")
     parser.add_argument("--max-yaw-accel", type=positive, default=7.2, help="angular acceleration limit in rad/s²")
     args = parser.parse_args()
+    if args.vision_gain > 1:
+        parser.error("--vision-gain must be at most 1")
+    if not 0 <= args.vision_latency < math.inf:
+        parser.error("--vision-latency must be finite and nonnegative")
     if args.overwrite and not args.sync_log:
         parser.error("--overwrite requires --sync-log")
     if args.sync_log and not args.sync_from:
