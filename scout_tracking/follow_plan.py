@@ -3,13 +3,14 @@
 import argparse
 from bisect import bisect_right
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import sys
 import time
 
 from playback_sync import PlaybackReceiver, port_number, sync_log
+from vision_init import VisionReceiver, initial_command, within_stage
 
 
 def wrap(angle):
@@ -120,6 +121,7 @@ def run_ros(args, plan, log):
     from rclpy.signals import SignalHandlerOptions
 
     playback = None
+    vision = None
 
     class Follower(Node):
         def __init__(self):
@@ -132,6 +134,9 @@ def run_ros(args, plan, log):
             self.pose = None
             self.odom_velocity = (None, None)
             self.odom_start = None
+            self.stage_anchor = plan.rows[0]
+            self.initializing = False
+            self.settle_start = None
             self.frames = None
             self.stamp_ns = None
             self.last_odom = None
@@ -145,7 +150,7 @@ def run_ros(args, plan, log):
 
         def on_odom(self, msg):
             frames = (msg.header.frame_id, msg.child_frame_id)
-            if self.odom_start is not None and frames != self.frames:
+            if (self.odom_start is not None or self.initializing) and frames != self.frames:
                 self.stop("odometry frames changed during execution", failed=True)
                 return
             if not all(frames):
@@ -166,7 +171,7 @@ def run_ros(args, plan, log):
             x, y, z, w = (value / norm for value in (q.x, q.y, q.z, q.w))
             yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
             self.pose = (p.x, p.y, yaw)
-            if log is not None:
+            if log is not None or vision is not None:
                 twist = msg.twist.twist
                 self.odom_velocity = (twist.linear.x, twist.angular.z)
             self.frames = frames
@@ -194,7 +199,11 @@ def run_ros(args, plan, log):
             if self.odom_start is not None and packet is not None:
                 ref = plan.sample(packet.position)
                 target = (ref.x, ref.y, ref.yaw)
-                pose = stage_pose(self.pose, self.odom_start, plan.rows[0])
+                pose = stage_pose(self.pose, self.odom_start, self.stage_anchor)
+            elif vision is not None and self.initializing:
+                initial = plan.rows[0]
+                target = (initial.x, initial.y, initial.yaw)
+                pose = (None, None, None)
             else:
                 target = pose = (None, None, None)
             log.writerow((*sample, event, int(self.publisher is not None), v, w,
@@ -210,6 +219,37 @@ def run_ros(args, plan, log):
             else:
                 self.publish()
 
+        def initialize_from_vision(self, now):
+            if vision.received_at is None or now - vision.received_at > args.vision_timeout or vision.pose is None:
+                if self.initializing:
+                    self.stop("ArUco pose unavailable during initialization", failed=True)
+                return False
+            if vision.session_changed and self.initializing:
+                self.stop("camera tracking restarted during initialization", failed=True)
+                return False
+            if not within_stage(vision.pose, args.stage_width, args.stage_depth, args.stage_margin):
+                self.stop("robot center outside initialization boundary", failed=True)
+                return False
+            vision.session_changed = False
+            self.initializing = True
+            v, w, arrived = initial_command(vision.pose, plan.rows[0], args.init_position_tolerance,
+                                            args.init_yaw_tolerance)
+            self.command(limit(v, args.max_v), limit(w, args.max_w), "initializing")
+            stationary = (abs(self.odom_velocity[0]) < 0.02 and abs(self.odom_velocity[1]) < 0.05)
+            if not arrived or not stationary:
+                self.settle_start = None
+                return False
+            if self.settle_start is None:
+                self.settle_start = now
+                return False
+            if now - self.settle_start < 0.4:
+                return False
+            x, y, yaw = vision.pose
+            self.stage_anchor = replace(plan.rows[0], x=x, y=y, yaw=yaw)
+            self.initializing = False
+            self.get_logger().info(f"ArUco initial pose aligned: x={x:.3f}, y={y:.3f}, yaw={yaw:.3f}")
+            return True
+
         def step(self):
             now = time.monotonic()
             if self.stop_at is not None:
@@ -218,18 +258,22 @@ def run_ros(args, plan, log):
             fresh = (self.last_odom is not None and now - self.last_odom <= args.odom_timeout
                      and -0.05 <= (self.get_clock().now().nanoseconds - self.stamp_ns) / 1e9
                      <= args.odom_timeout)
+            if vision is not None and self.odom_start is None:
+                vision.poll()
             packet = None
             if playback is not None:
                 if playback.received_at is not None and now - playback.received_at > args.sync_timeout:
-                    if self.odom_start is not None:
+                    if self.odom_start is not None or self.initializing:
                         self.stop("playback stream expired; trajectory aborted", failed=True)
                         return
-                playback.poll(now, self.odom_start is not None, args.sync_timeout)
+                playback.poll(now, self.odom_start is not None or self.initializing, args.sync_timeout)
                 if playback.fault:
                     self.stop(playback.fault, failed=True)
                     return
                 packet = playback.latest
                 if packet is None or now - playback.received_at > args.sync_timeout:
+                    if self.initializing:
+                        self.stop("playback stream unavailable during initialization", failed=True)
                     return
                 if packet.state == "invalid":
                     self.stop("restart the playback sender after a seek or speed change", failed=True)
@@ -237,8 +281,14 @@ def run_ros(args, plan, log):
 
             if self.odom_start is None:
                 if not fresh or (self.publisher is not None and self.publisher.get_subscription_count() == 0):
+                    if self.initializing:
+                        self.stop("odometry or velocity subscriber unavailable during initialization", failed=True)
                     return
                 if packet is not None and (packet.state != "paused" or packet.position > 0.10):
+                    if self.initializing:
+                        self.stop("video started before ArUco initialization completed", failed=True)
+                    return
+                if vision is not None and not self.initialize_from_vision(now):
                     return
                 self.odom_start = self.pose
                 if playback is not None:
@@ -260,7 +310,7 @@ def run_ros(args, plan, log):
                 return
             elapsed = packet.position if packet is not None else now - self.started_at
             ref = plan.sample(elapsed)
-            pose = stage_pose(self.pose, self.odom_start, plan.rows[0])
+            pose = stage_pose(self.pose, self.odom_start, self.stage_anchor)
             v, w, distance, yaw_error = tracking_command(ref, pose)
             if distance > args.max_error or abs(yaw_error) > args.max_yaw_error:
                 self.stop(f"tracking error too large at {elapsed:.2f} s: "
@@ -285,6 +335,8 @@ def run_ros(args, plan, log):
     try:
         if args.sync_from:
             playback = PlaybackReceiver(args.sync_from, args.sync_port)
+        if args.vision_from:
+            vision = VisionReceiver(args.vision_from, args.vision_port, args.vision_marker_id)
         node = Follower()
         while rclpy.ok() and (node.stop_at is None or time.monotonic() - node.stop_at < 0.3):
             rclpy.spin_once(node, timeout_sec=0.1)
@@ -303,6 +355,8 @@ def run_ros(args, plan, log):
             node.destroy_node()
         if playback is not None:
             playback.close()
+        if vision is not None:
+            vision.close()
         rclpy.try_shutdown()
 
 
@@ -316,16 +370,25 @@ def main():
     parser.add_argument("--sync-log", help="CSV file for playback and control decisions")
     parser.add_argument("--overwrite", action="store_true", help="replace an existing sync CSV")
     parser.add_argument("--sync-timeout", type=positive, default=0.30, help="playback packet timeout in seconds")
+    parser.add_argument("--vision-from", help="camera PC IPv4 address; automatically align to the first plan pose")
+    parser.add_argument("--vision-port", type=port_number, default=5005)
+    parser.add_argument("--vision-marker-id", type=int, choices=range(50), default=0)
+    parser.add_argument("--vision-timeout", type=positive, default=0.30)
+    parser.add_argument("--stage-width", type=positive, default=3.0)
+    parser.add_argument("--stage-depth", type=positive, default=2.0)
+    parser.add_argument("--stage-margin", type=positive, default=0.45, help="minimum robot center distance from edge (m)")
+    parser.add_argument("--init-position-tolerance", type=positive, default=0.03)
+    parser.add_argument("--init-yaw-tolerance", type=positive, default=0.06)
     parser.add_argument("--odom-topic", default="/odom")
     parser.add_argument("--cmd-topic", default="/cmd_vel")
     parser.add_argument("--rate", type=positive, default=25.0, help="control rate in Hz")
     parser.add_argument("--odom-timeout", type=positive, default=0.25, help="maximum odometry age in seconds")
     parser.add_argument("--max-error", type=positive, default=0.35, help="position abort threshold in meters")
     parser.add_argument("--max-yaw-error", type=positive, default=0.8, help="heading abort threshold in radians")
-    parser.add_argument("--max-v", type=positive, default=0.60, help="speed limit in m/s")
-    parser.add_argument("--max-w", type=positive, default=1.80, help="turn rate limit in rad/s")
-    parser.add_argument("--max-accel", type=positive, default=1.0, help="linear acceleration limit in m/s²")
-    parser.add_argument("--max-yaw-accel", type=positive, default=4.0, help="angular acceleration limit in rad/s²")
+    parser.add_argument("--max-v", type=positive, default=1.0, help="speed limit in m/s")
+    parser.add_argument("--max-w", type=positive, default=2.1, help="turn rate limit in rad/s")
+    parser.add_argument("--max-accel", type=positive, default=1.6, help="linear acceleration limit in m/s²")
+    parser.add_argument("--max-yaw-accel", type=positive, default=7.2, help="angular acceleration limit in rad/s²")
     args = parser.parse_args()
     if args.overwrite and not args.sync_log:
         parser.error("--overwrite requires --sync-log")
@@ -333,6 +396,10 @@ def main():
         parser.error("--sync-log requires --sync-from")
     try:
         plan = Plan(args.plan)
+        if args.vision_from:
+            target = plan.rows[0]
+            if not within_stage((target.x, target.y, target.yaw), args.stage_width, args.stage_depth, args.stage_margin):
+                raise ValueError("initial plan pose is outside the configured stage boundary")
         if args.check_plan:
             first = plan.rows[0]
             print(f"{len(plan.rows)} samples, {plan.duration:.3f} s, "

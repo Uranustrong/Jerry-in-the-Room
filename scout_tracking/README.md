@@ -143,8 +143,9 @@ stable odometry frame IDs. The driver and follower must share a ROS time base.
 The control timer and trajectory elapsed time use monotonic time.
 
 The default loop rate is 25 Hz. Commands go to `linear.x` and `angular.z`
-with speed limits of 0.60 m/s and 1.80 rad/s, and slew limits of 1.0 m/s²
-and 4.0 rad/s². Odometry older than 0.25 s, position error above 0.35 m,
+with speed limits of 1.0 m/s and 2.1 rad/s, and slew limits of 1.6 m/s²
+and 7.2 rad/s². These defaults cover the higher-speed planned-events
+trajectory. Set the limits to suit the actual chassis response. Odometry older than 0.25 s, position error above 0.35 m,
 heading error above 0.8 rad, or loss of the velocity subscriber aborts the
 run. The follower commands zero on abort, at the final timestamp, and on
 Ctrl+C, and requires a new invocation to restart. At the last timestamp it
@@ -267,3 +268,63 @@ These timings begin when
 the video PC sends the first packet carrying the new state. Synchronize
 the PC clocks for cross-machine timing, and use a camera observing both
 the display and vehicle to measure physical screen-to-chassis delay.
+
+## Interactive stage calibration and automatic initial positioning
+
+The default stage is 3 m along +X and 2 m along +Y. On the camera PC,
+start the tracker in interactive calibration mode. Replace the example
+destination with the SCOUT PC's IP.
+
+```bash
+python3 scout_tracking/track_scout.py track --source 0 \
+  --select-stage --save-calibration stage.json --udp-host 192.168.1.42
+```
+
+Click the four corners in coordinate order: audience-left near corner
+(0,0), audience-right near corner (3,0), audience-right far corner (3,2),
+and audience-left far corner (0,2). Use references vertically above
+the floor corners at the same height as the marker, as described in the
+camera calibration instructions. Right-click to undo a point, R to
+reset, Enter to confirm, or Esc to cancel. The live view shows the yellow
+stage outline, blue center and +X heading, and the green robot heading.
+The saved calibration includes the image resolution. Recalibrate if
+the camera or zoom changes.
+
+To reuse the same camera calibration:
+
+```bash
+python3 scout_tracking/track_scout.py track --source 0 \
+  --calibration stage.json --preview --udp-host 192.168.1.42
+```
+
+On SCOUT PC, allow inbound UDP 5005 from the camera PC and add
+`--vision-from` to the timed follower. For a synchronized run, keep mpv
+paused at the start, start both streams, then run:
+
+```bash
+python3 scout_tracking/follow_plan.py /path/to/robot_world.csv \
+  --vision-from 192.168.1.43 --sync-from 192.168.1.41 --enable-motion
+```
+
+The camera and video PC addresses can be identical if one PC handles
+both. The follower uses absolute ArUco pose to drive to the first
+CSV pose. For the supplied plans, this is (1.5 m, 1.0 m, 0 rad),
+the stage center facing +X. It turns toward the target, approaches
+at up to 0.2 m/s, then aligns yaw at up to 0.6 rad/s. When the camera
+pose is within 3 cm and 0.06 rad (about 3.4 degrees) and odometry
+reports the base stationary for 0.4 s, it anchors the current odometry
+to the measured stage pose. Wait for **Playback synchronized at start;
+ready to play** before starting mpv. For independent timed execution
+omit `--sync-from`, in which case the plan starts after alignment.
+The plan follower then uses odometry feedback, with the camera-derived
+starting transform.
+
+The automatic approach requires a clear stage and the robot center
+inside the boundary inset by 0.45 m. This inset allows space for the
+chassis when turning. If the marker disappears, the camera sender
+restarts, odometry becomes stale, or video starts during alignment,
+the follower aborts and commands zero. Adjust the stage dimensions,
+marker ID and initialization tolerances via `--help`. With no
+`--enable-motion` the follower computes positioning commands without
+publishing them. In that mode an off-target robot will wait for motion
+until moved manually to the initial pose.
