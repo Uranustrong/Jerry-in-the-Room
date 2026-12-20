@@ -1,0 +1,112 @@
+% Evaluation of the Task 3 event detection. Draft: \input{sections/eval_events} inside the Evaluation section.
+% Numbers: outputs/eval/events_gt_jim.csv (blind labels), events_world_full.json (detector),
+% events_review_jim.csv (adjudication, round 1), score_events.py / review_events.py.
+
+\subsection{Event Detection}
+\label{sec:eval-events}
+
+\subsubsection{Protocol}
+One author labeled the whole video (457.6\,s) with a purpose-built tool
+(\texttt{annotate\_events.py}) that never shows the detector output, so the labels are blind to it.
+The tool offers the four event kinds of Section~\ref{sec:events}: a startle is marked as one moment;
+slow steps, gesturing and wind-ups as intervals.
+A label and a detection match if they have the same kind and their intervals overlap once each is
+widened by a tolerance of 0.5\,s; each label matches at most one detection, closest onsets first.
+For a wind-up the onset is the moment Jerry runs off, which is what the robot has to meet.
+
+Blind, the two barely agree: of 26 detections and 16 labels only 2 match, a precision of 8\,\% and a
+recall of 12\,\%.
+To find out why, the same author reviewed all 34 disagreements in a second tool
+(\texttt{review\_events.py}) that replays each one from 2\,s before:
+20 events only the detector found, 10 only the labeler found, and 4 found by both under different names.
+Each was judged against written definitions that look at motion only
+(e.g.\ a wind-up is ``standing in place with the body moving for about a second, then running off
+fast'', whatever the reason for the body motion).
+We judge motion rather than intent because the robot reproduces Jerry's motion, not his intentions:
+a stop, a hold and a dash are the same robot motion whether Jerry was winding up or had just finished
+talking.
+The blind result thus measures how well our rules capture what a viewer perceives, and the adjudicated
+result how well the detector carries out the rules.
+
+\subsubsection{Results}
+Table~\ref{tab:events} gives the result after adjudication: a precision of 88\,\% (23 of 26
+detections) and a recall of 70\,\% (23 of 33 events).
+Most of the blind gap is subtle motion that a viewer overlooks: 19 of the 20 events that only the
+detector found are real by the definitions.
+Gesturing shows this most clearly: all 12 detected gestures are real, while the blind labels contain 3.
+Two of the four naming conflicts were resolved in favour of the detector's wind-up: the labeler had
+called one a startle and one a gesture, judging by what Jerry seemed to intend, while by the rule his
+body motion in place followed by a dash is a wind-up whatever its purpose.
+This is the semantic gap a motion rule cannot close, and for the robot it does not need to.
+
+\begin{table}[t]
+  \centering
+  \caption{Event detection after adjudication (whole video, tolerance 0.5\,s).}
+  \label{tab:events}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Event      & Detected & Correct & Precision & Missed \\
+    \midrule
+    Gesturing  & 12 & 12 & 100\,\% & 0 \\
+    Slow steps & 4  & 3  & 75\,\%  & 0 \\
+    Wind-up    & 5  & 4  & 80\,\%  & 0 \\
+    Startle    & 5  & 4  & 80\,\%  & 10 \\
+    \midrule
+    All        & 26 & 23 & 88\,\%  & 10 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{Startles: a deliberate trade-off}
+All ten misses are startles, so the startle recall is only 29\,\% (4 of 14) while its precision is
+80\,\%.
+This follows from how strict the startle rule is: Jerry must stand for at least 0.6\,s before a bolt
+(or after a stop), his position must not change while he stands, the run must exceed 3 of his sizes
+per second, and his mask must stay steady in size (within a factor of 2), so that mask flicker cannot
+trigger a startle.
+For the robot this is the right side to err on.
+A false startle makes it twist on the spot for no visible reason, which an audience notices at once;
+a missed startle only leaves out a flourish while the robot still follows Jerry's path.
+
+A typical miss is the bolt at 37.4\,s.
+Jerry jumps up, pauses briefly and dashes off out of the frame.
+The detector does measure the dash, at 4.9 sizes/s, but it rejects the startle on three conditions:
+he is resting for only 1 of the 5 tracked frames (0.6\,s at 8\,Hz) before the dash, his position moves
+by 2.3 sizes in that time because he has just jumped up, and the motion blur of the dash shrinks his
+mask to a quarter of its size, which fails the steadiness check.
+By our rule he never stood, so it is no startle.
+
+Table~\ref{tab:startle-misses} sorts all ten misses by the condition that stops the detector
+candidate nearest to firing within 1\,s of the label.
+Most fail on the thresholds rather than on tracking: the pause is too short or the run too slow.
+Animated characters hold a pose for a few frames where a real animal would stand for longer, so
+thresholds taken from physical intuition are conservative for a cartoon.
+A looser rule would find more startles, and with them more false twists of the robot.
+
+\begin{table}[t]
+  \centering
+  \caption{Why the ten missed startles were not detected.}
+  \label{tab:startle-misses}
+  \begin{tabular}{p{0.52\columnwidth}r}
+    \toprule
+    Failing condition & Misses \\
+    \midrule
+    Pause too short, or moving again right after & 4 \\
+    Run slower than 3 sizes/s                     & 3 \\
+    Mask unsteady or Jerry mostly untracked       & 2 \\
+    Run shorter than 0.75 sizes                   & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsubsection{Limitations}
+The study has one labeler, and that labeler also adjudicated while seeing the detector output, which
+can bias the verdicts towards the detector.
+Recall is relative: events that neither the labeler nor the detector found are not counted.
+The detector thresholds were set by hand while working on the same video, so the results are not on
+held-out data.
+Classifying each miss by the candidate nearest to firing is a simplification; some misses fail
+several conditions at once.
+A second, independent labeler (agreement can be scored with the same tool) and tuning the thresholds,
+in particular the 0.6\,s pause, on separate labeled data are the natural next steps; tuning them on
+this video would only make the numbers look better.

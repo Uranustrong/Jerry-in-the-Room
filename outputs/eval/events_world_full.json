@@ -1,0 +1,263 @@
+[
+ {
+  "kind": "startle",
+  "label": "startle",
+  "t0": 66.25,
+  "t1": 66.25,
+  "frame0": 530,
+  "frame1": 530,
+  "dir": -1.0,
+  "when": "after"
+ },
+ {
+  "kind": "windup",
+  "label": "wind-up",
+  "t0": 68.375,
+  "t1": 69.375,
+  "frame0": 547,
+  "frame1": 555,
+  "dir": -1.0,
+  "launch": 69.375,
+  "activity": 0.434
+ },
+ {
+  "kind": "windup",
+  "label": "wind-up",
+  "t0": 119.0,
+  "t1": 120.0,
+  "frame0": 952,
+  "frame1": 960,
+  "dir": -1.0,
+  "launch": 120.0,
+  "activity": 0.193
+ },
+ {
+  "kind": "startle",
+  "label": "startle",
+  "t0": 130.75,
+  "t1": 130.75,
+  "frame0": 1046,
+  "frame1": 1046,
+  "dir": 1.0,
+  "when": "before"
+ },
+ {
+  "kind": "startle",
+  "label": "startle",
+  "t0": 135.125,
+  "t1": 135.125,
+  "frame0": 1081,
+  "frame1": 1081,
+  "dir": -1.0,
+  "when": "after"
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 137.125,
+  "t1": 142.0,
+  "frame0": 1082,
+  "frame1": 1136,
+  "dir": 0.0,
+  "activity": 0.243
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 146.875,
+  "t1": 153.375,
+  "frame0": 1175,
+  "frame1": 1227,
+  "dir": 0.0,
+  "activity": 0.235
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 154.25,
+  "t1": 156.375,
+  "frame0": 1234,
+  "frame1": 1251,
+  "dir": 0.0,
+  "activity": 0.165
+ },
+ {
+  "kind": "steps",
+  "label": "slow steps",
+  "t0": 171.875,
+  "t1": 172.75,
+  "frame0": 1375,
+  "frame1": 1382,
+  "dir": 1.0
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 172.875,
+  "t1": 175.25,
+  "frame0": 1383,
+  "frame1": 1402,
+  "dir": 0.0,
+  "activity": 0.223
+ },
+ {
+  "kind": "steps",
+  "label": "slow steps",
+  "t0": 213.625,
+  "t1": 215.375,
+  "frame0": 1709,
+  "frame1": 1723,
+  "dir": 1.0
+ },
+ {
+  "kind": "steps",
+  "label": "slow steps",
+  "t0": 287.0,
+  "t1": 287.875,
+  "frame0": 2296,
+  "frame1": 2303,
+  "dir": -1.0
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 291.875,
+  "t1": 293.0,
+  "frame0": 2335,
+  "frame1": 2344,
+  "dir": 0.0,
+  "activity": 0.154
+ },
+ {
+  "kind": "startle",
+  "label": "startle",
+  "t0": 297.25,
+  "t1": 297.25,
+  "frame0": 2378,
+  "frame1": 2378,
+  "dir": -1.0,
+  "when": "before"
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 299.875,
+  "t1": 302.375,
+  "frame0": 2399,
+  "frame1": 2419,
+  "dir": 0.0,
+  "activity": 0.296
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 314.25,
+  "t1": 316.9,
+  "frame0": 2514,
+  "frame1": 2547,
+  "dir": 0.0,
+  "activity": 0.164
+ },
+ {
+  "kind": "windup",
+  "label": "wind-up",
+  "t0": 317.5,
+  "t1": 318.5,
+  "frame0": 2540,
+  "frame1": 2548,
+  "dir": -1.0,
+  "launch": 318.5,
+  "activity": 0.164
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 325.625,
+  "t1": 327.5,
+  "frame0": 2605,
+  "frame1": 2620,
+  "dir": 0.0,
+  "activity": 0.344
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 327.875,
+  "t1": 330.375,
+  "frame0": 2623,
+  "frame1": 2643,
+  "dir": 0.0,
+  "activity": 0.46
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 353.5,
+  "t1": 358.625,
+  "frame0": 2828,
+  "frame1": 2869,
+  "dir": 0.0,
+  "activity": 0.349
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 365.625,
+  "t1": 367.375,
+  "frame0": 2925,
+  "frame1": 2939,
+  "dir": 0.0,
+  "activity": 0.435
+ },
+ {
+  "kind": "gesture",
+  "label": "gesturing",
+  "t0": 368.5,
+  "t1": 370.65,
+  "frame0": 2948,
+  "frame1": 2967,
+  "dir": 0.0,
+  "activity": 0.284
+ },
+ {
+  "kind": "windup",
+  "label": "wind-up",
+  "t0": 371.25,
+  "t1": 372.25,
+  "frame0": 2970,
+  "frame1": 2978,
+  "dir": 1.0,
+  "launch": 372.25,
+  "activity": 0.316
+ },
+ {
+  "kind": "startle",
+  "label": "startle",
+  "t0": 375.5,
+  "t1": 375.5,
+  "frame0": 3004,
+  "frame1": 3004,
+  "dir": -1.0,
+  "when": "after"
+ },
+ {
+  "kind": "steps",
+  "label": "slow steps",
+  "t0": 389.0,
+  "t1": 389.875,
+  "frame0": 3112,
+  "frame1": 3119,
+  "dir": -1.0
+ },
+ {
+  "kind": "windup",
+  "label": "wind-up",
+  "t0": 400.0,
+  "t1": 401.0,
+  "frame0": 3200,
+  "frame1": 3208,
+  "dir": 1.0,
+  "launch": 401.0,
+  "activity": 0.329
+ }
+]

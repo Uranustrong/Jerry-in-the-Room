@@ -1,6 +1,8 @@
 # Large / generated data
 data/
-outputs/
+outputs/*
+# ...except the event evaluation: hand labels, verdicts and results behind the paper's numbers (small)
+!outputs/eval/
 *.mp4
 *.pt
 # ...except the small YOLO model trained for Task 1 (5 MB), so it does not have to be retrained
@@ -21,3 +23,9 @@ __pycache__/
 
 # Scratch files
 output.txt
+
+# Local copies of results and slides (large)
+output_bigger_stage.zip
+outputs 2/
+outputs_backup/
+slides/
