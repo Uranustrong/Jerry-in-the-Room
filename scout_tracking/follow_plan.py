@@ -307,9 +307,26 @@ def run_ros(args, plan, log):
             self.vision_status = "fused"
 
         def initialize_from_vision(self, now):
-            if vision.received_at is None or now - vision.received_at > args.vision_timeout or vision.pose is None:
-                if self.initializing:
-                    self.stop("ArUco pose unavailable during initialization", failed=True)
+            if (
+                vision.received_at is None
+                or now - vision.received_at > args.vision_timeout
+                or vision.pose is None
+            ):
+                # Reset settling timer
+                self.settle_start = None
+
+                # Stop motion without terminating the program
+                self.v = self.w = 0.0
+                self.vision_status = "waiting_for_aruco"
+                self.command(0.0, 0.0, "waiting_for_aruco")
+
+                # Limit warning messages to once per second
+                if now - self.last_log >= 1.0:
+                    self.last_log = now
+                    self.get_logger().warning(
+                        "ArUco pose unavailable; waiting for recovery"
+                    )
+
                 return False
             if vision.session_changed and self.initializing:
                 self.stop("camera tracking restarted during initialization", failed=True)
