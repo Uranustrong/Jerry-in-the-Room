@@ -160,6 +160,8 @@ def track(args, dictionary):
             sys.stdout.flush()
             frame_number += 1
             if args.preview:
+                if args.raw_window:
+                        cv2.imshow("Camera (raw)", frame.copy())
                 outline = np.float32([[[0, 0], [args.stage_width, 0],
                                        [args.stage_width, args.stage_depth], [0, args.stage_depth]]])
                 boundary = cv2.perspectiveTransform(outline, stage_to_image)[0].round().astype(np.int32)
@@ -212,6 +214,8 @@ def main():
     stream.add_argument("--udp-host", help="SCOUT PC IPv4 address or hostname; enables UDP streaming")
     stream.add_argument("--udp-port", type=int, default=5005, help="destination UDP port (default: 5005)")
     stream.add_argument("--preview", action="store_true")
+    stream.add_argument("--raw-window", action="store_true",
+                    help="also show an unannotated camera window")
     for command in (marker, stream):
         command.add_argument("--marker-id", default=0, type=int, choices=range(50), metavar="0-49")
     args = parser.parse_args()
