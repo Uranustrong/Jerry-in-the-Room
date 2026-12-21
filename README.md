@@ -28,7 +28,11 @@ Robotics final project: a Scout Mini performs Jerry's movement from a Tom and Je
 │   ├── robot_events.py           # Task 3: event detection and robot motions
 │   ├── robot_facing.py           # Task 3: facing layer (turning around to drive nose first)
 │   ├── compare_events.py         # Task 3: run with / without Task 3, report + comparison video
-│   └── scout_follower.py         # Task 2: trajectory follower (execution check; reference for the robot side)
+│   ├── scout_follower.py         # Task 2: trajectory follower (execution check; reference for the robot side)
+│   └── evaluation/
+│       ├── label_jerry.py        # Evaluation: hand-label Jerry's box on a random sample of frames
+│       ├── eval_tracking.py      # Evaluation: tracking metrics against those labels
+│       └── tracking_results.md   # Evaluation: tracking results, setup and limitations (for the paper)
 ├── models/jerry_yolo.pt          # Task 1: the trained YOLO model (5 MB)
 ├── sam2/                         # git submodule: facebookresearch/sam2 (pinned commit)
 ├── data/                         # not tracked: put tomAndJerry.mp4 here
@@ -236,3 +240,24 @@ python tracking/compare_events.py --events startle steps       # only some event
 Outputs in `outputs/full/floor_variants/`: `events_world.json` (detected events), `events_world.md` (events and
 scores), `events_world.mp4` (the clip with the current event and an event timeline, next to the stage views of
 both variants with Task 3) and `center_events/`, `planned_events/` (`robot_world.csv`: the robot plan).
+
+## Evaluation
+
+### Tracking
+
+Single-object tracking protocol (OTB / LaSOT style) on hand-labeled frames:
+
+1. `label_jerry.py` makes a fixed, stratified random sample (seed 2026): 220 frames from the shots with Jerry and 30
+   from the shots marked as without him, in proportion to shot length, without the frames that have SAM2 clicks.
+   You draw one box per frame, blind (no tracking result shown): everything that is Jerry, tail included, objects he
+   holds excluded; N if he is not in the frame. 25 frames come back at the end to measure label consistency.
+2. `eval_tracking.py` compares the labels with SAM2 only, SAM2 + YOLO and SAM2 + YOLO with Task 2's colour check:
+   mean / median IoU, success@0.5 and success AUC, precision@20px, lost track (no box or IoU < 0.1) and false
+   detections, with 95 % confidence intervals from a bootstrap over shots, plus the paired effect of the YOLO repair.
+
+```bash
+python tracking/evaluation/label_jerry.py      # label (saves after every frame; run again to continue)
+python tracking/evaluation/eval_tracking.py    # -> outputs/eval/tracking_eval.md, tracking_eval_frames.csv, tracking_success.png
+```
+
+Results and their interpretation: `tracking/evaluation/tracking_results.md`.
