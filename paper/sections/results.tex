@@ -1,0 +1,200 @@
+\section{Results}
+\label{sec:results}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Tracking Jerry}
+\label{sec:eval-tracking}
+% Numbers: tracking evaluation on 250 random frames (see the slide "Evaluation: Tracking Jerry").
+% TODO: add the path of the hand labels / evaluation script to the repo and cite it here.
+
+Of the 250 random frames, 96 show Jerry.
+Our tracking finds him in all 96, with a correct box (IoU\,$\geq$\,0.5) in 92 and a nearly exact box
+(IoU\,$\geq$\,0.75) in 85 (Table~\ref{tab:tracking}).
+For comparison, the same frames labeled twice by hand agree at a mean IoU of 0.96, which bounds what a
+box measure can show.
+% TODO: confirm that the 10 % / 4 % / 2 % are over the 154 frames without Jerry.
+On the 154 frames without Jerry, the share of frames in which we wrongly report a box drops from
+10\,\% with SAM\,2 alone to 4\,\% with the YOLO check, and to 2\,\% after the colour check of Task 2,
+which discards long stretches of mask whose colour is clearly not Jerry's.
+
+\begin{table}[t]
+  \centering
+  \caption{Tracking against 250 blind hand-labeled frames.}
+  \label{tab:tracking}
+  \begin{tabular}{lr}
+    \toprule
+    Measure & Result \\
+    \midrule
+    Jerry visible and found          & 96 / 96 \\
+    Box correct (IoU $\geq 0.5$)      & 92 / 96 \\
+    Box nearly exact (IoU $\geq 0.75$) & 85 / 96 \\
+    Hand labels drawn twice, mean IoU & 0.96 \\
+    \midrule
+    Box where Jerry is not visible: SAM\,2 only & 10\,\% \\
+    \quad with YOLO check                        & 4\,\% \\
+    \quad with YOLO check and Task 2 colour check & 2\,\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{The YOLO check}
+On the six held-out shots the detector reaches a precision of 0.95, a recall of 0.93, an mAP@0.5 of
+0.94 and an mAP@0.5:0.95 of 0.81 (up from 0.91, 0.87, 0.88 and 0.58 after the first epoch).
+These numbers are measured against SAM\,2's clean frames, not hand-drawn boxes, so they express how
+well the detector reproduces SAM\,2's good behaviour on shots it has not seen.
+
+Table~\ref{tab:yolo} compares the tracking with and without the repair.
+Glitches fall by 32\,\% (from 16.9\,\% to 12.3\,\% of the visible frames) and flicker almost disappears,
+because flicker is typically a short mask that SAM\,2 produces on its own, which is exactly what the
+``unconfirmed mask'' rule removes.
+Most of the improvement comes from two long shots (glitches $44\to20$ and $58\to38$).
+Jumps and size changes inside stretches that a click stands behind are left alone by design and fall
+less.
+The agreement between SAM\,2 and confident detections hardly changes (96.0\,\% to 96.2\,\% of 1{,}126
+frames with IoU\,$\geq$\,0.3): SAM\,2 alone is already right in almost all frames where the detector is
+sure, and the remaining disagreements lie next to clicks, where we let the annotator's decision stand.
+In practice the detector acts as a filter rather than a corrector: it removed 89 frames of mask and
+triggered one re-prompt.
+
+\begin{table}[t]
+  \centering
+  \caption{Tracking with SAM\,2 only and with the YOLO check (whole video). A glitch frame is counted
+           once per kind; a jump or size change flags both frames involved.}
+  \label{tab:yolo}
+  \begin{tabular}{lrr}
+    \toprule
+    & SAM\,2 only & + YOLO check \\
+    \midrule
+    Frames with Jerry           & 1{,}418 & 1{,}329 \\
+    Glitch flags, total         & 240 & 163 \\
+    \quad jumps ($>80$\,px)     & 91  & 66 \\
+    \quad size changes ($>2\times$) & 121 & 96 \\
+    \quad flicker ($\leq2$ frames) & 28 & 1 \\
+    Glitches per visible frame  & 16.9\,\% & 12.3\,\% \\
+    Agreement with YOLO         & 96.0\,\% & 96.2\,\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Stage Path}
+
+Fig.~\ref{fig:plan} shows one minute of the plan: the robot follows Jerry's lateral position closely
+while he is visible, stands while he stands and repositions while he is out of view.
+Table~\ref{tab:plan} compares the two start rules over the whole clip.
+Both move the same way as Jerry in about 90\,\% of the frames in which he moves, with a lag of one
+video frame (0.125\,s) and a velocity correlation of 0.72--0.75.
+The \emph{planned} rule uses 97\,\% of the usable stage width instead of 84\,\%, because it moves the robot
+to the side from which the next long run has room, and it crawls less (0.3\,\% versus 1.4\,\% of the
+time).
+In the execution check with wheel odometry only, the simulated imperfect robot stays within about
+10\,cm RMS of the plan and never leaves the stage; its worst deviation (54--62\,cm at the 95th
+percentile) comes from heading errors caused by unobserved wheel slip, which is why we use an external
+heading on the real robot.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{plan_340_405.pdf}
+  \caption{One minute of the final plan (\emph{planned} rule with Task 3). Top: Jerry's lateral position
+           mapped to the stage (orange, where visible) and the robot's planned position. Bottom: robot
+           heading; $180^\circ$ = nose to the audience's left. Shading marks detected events; the
+           fidget wiggles during gesturing are visible in the heading.}
+  \label{fig:plan}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{Plan quality over the whole clip. Sim.\ = 20 runs of the simulated imperfect robot (wheel
+           odometry for Task 2, with a gyro heading for Task 3).}
+  \label{tab:plan}
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{lrrrr}
+    \toprule
+    & \multicolumn{2}{c}{Task 2} & \multicolumn{2}{c}{Task 2 + 3} \\
+    \cmidrule(lr){2-3}\cmidrule(lr){4-5}
+    Start rule & center & planned & center & planned \\
+    \midrule
+    Same direction as Jerry (\%)  & 90.5 & 88.5 & 89.3 & 87.8 \\
+    Velocity correlation          & 0.72 & 0.75 & 0.71 & 0.75 \\
+    Lag (s)                       & 0.125 & 0.125 & 0.125 & 0.125 \\
+    Stage width used (\%)         & 84.2 & 96.6 & 84.1 & 96.5 \\
+    Crawling (\% of time)         & 1.4 & 0.3 & 1.4 & 0.2 \\
+    Jerk, p99 (m/s$^3$)           & 5.0 & 5.0 & 7.9 & 8.6 \\
+    Turning (rad/min)             & 2.2 & 1.7 & 4.7 & 4.3 \\
+    Nose first (\%)               & 48.9 & 48.7 & 59.1 & 55.6 \\
+    Sim.\ error RMS (cm)          & 10.7 & 9.7 & 2.7 & 2.7 \\
+    Sim.\ max error p95 (cm)      & 62.0 & 54.0 & 20.2 & 9.9 \\
+    Sim.\ runs off stage (\%)     & 0 & 0 & 0 & 0 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Facing and Events}
+The facing layer raises the share of lateral driving done nose first from 49\,\% to 56--59\,\%.
+The gain is limited because most of Jerry's direction changes come without a quiet moment in which the
+robot could turn around, and we never let a turn overlap a movement.
+Task 3 adds turning (4.3--4.7 instead of 1.7--2.2\,rad/min) and jerk, since the twists and wiggles are
+deliberately quick, but it does not change the path: the agreement with Jerry stays within one
+percentage point.
+With a gyro heading, the simulated robot stays within 2.7\,cm RMS of the plan; the much lower error
+compared to Task 2 alone is mostly due to the gyro rather than to Task 3.
+Over the whole clip the detector finds 26 events: 12 gesturing phases, 5 wind-ups, 5 startles and 4
+slow-step phases.
+
+\input{sections/eval_events}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Synchronization on the Real Robot}
+\label{sec:eval-sync}
+% TODO: re-check these numbers before submission (computed from userStudy/7min_cam.mp4).
+
+We recorded a 7-minute run with the cartoon and an overhead view of the stage in one video.
+To measure synchronization without instrumenting the robot, we compare the robot's visible motion
+(the mean absolute frame difference inside the stage area) with the plan's speed
+$|v| + 0.15\,|\omega|$ over a range of time offsets.
+The correlation peaks at 0.80--0.91 in the segments we examined, at an offset of about 0.25\,s:
+the robot moves when the plan says it should and trails it by about a quarter of a second, the sum of
+the playback clock, network and control-loop latency and the chassis response.
+This lag is small compared to the length of Jerry's movements, but it is visible in quick events such
+as the startle twist; the follower's feed-forward look-ahead can compensate a measured, fixed delay.
+\todo{add the results of the logged synchronization analysis (\texttt{analyze\_sync.py}): send-to-decision
+delay, pause/resume response, and the ArUco-corrected vs.\ uncorrected odometry error.}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Audience Study}
+\label{sec:userstudy}
+
+\subsubsection{Design}
+Following our proposal, we test whether the robot actor makes watching the cartoon more enjoyable and
+immersive, and how well viewers think it matches Jerry.
+Each participant watches the same 63-second highlight clip twice, once as the cartoon alone and once
+with the recorded robot next to it, in counterbalanced order (form~A: cartoon first; form~B: robot
+first), and then answers ten questions online.
+The clip consists of four segments from the recorded run with 1\,s of black between them and contains
+two wind-ups, four startles, four gesturing phases and one slow-steps phase.
+After each video, participants rate on a 5-point scale whether they enjoyed it and whether they felt
+drawn in.
+After both videos, they rate whether the robot's movements matched Jerry's and whether the robot showed
+what Jerry was doing, tick which robot motions they noticed (twist, pull back then dash, wiggle,
+stop-and-go), choose the version they preferred, and may explain why.
+Familiarity with \emph{Tom and Jerry} is asked first.
+With an expected five to ten participants we report counts and medians and do not test for significance.
+
+\subsubsection{Results}
+\todo{fill in once the responses are in: number of participants (A/B), how many rated the robot version
+higher/equal/lower for enjoyment and immersion, medians of the match ratings, how many noticed each robot
+motion, the preference counts, and two or three quotes.}
+
+\begin{table}[t]
+  \centering
+  \caption{Audience study \todo{placeholder}.}
+  \label{tab:userstudy}
+  \begin{tabular}{lrrr}
+    \toprule
+    & Robot higher & Equal & Robot lower \\
+    \midrule
+    Enjoyment & -- & -- & -- \\
+    Immersion & -- & -- & -- \\
+    \bottomrule
+  \end{tabular}
+\end{table}

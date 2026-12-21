@@ -1,0 +1,307 @@
+\section{Methodology}
+\label{sec:method}
+
+The input is one video; the output is a robot plan, a table with one row every 0.04\,s holding the
+video time $t$, the robot's planned position $(x, y)$ on the stage, its heading $\theta$, and the
+feed-forward linear and angular velocities $(v, \omega)$.
+Stage coordinates run from the audience's left ($x = 0$) to right ($x = 3$\,m) and from the audience
+($y = 0$) to the screen ($y = 2$\,m); $\theta = 0$ points to the audience's right, i.e.\ parallel to
+the screen.
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Task 1: Tracking Jerry}
+\label{sec:task1}
+
+\subsubsection{Shots and clicks}
+The video is decoded at 8\,frames/s and $640\times360$ pixels (3{,}661 frames) and split into
+48 shots at cuts, found by ffmpeg's scene-change score (threshold 0.3).
+We track per shot because SAM\,2 holds all frames of a clip in memory and because a cut is exactly
+where a propagated mask goes wrong.
+An annotation window shows one shot at a time.
+A left click marks Jerry, a right click marks background or Tom (a frame with only right clicks means
+that Jerry is not visible there), and confirming a shot without any click marks it as
+\emph{skipped}, i.e.\ Jerry does not appear.
+Clicks are stored by their time in the original video, so they survive changes of frame rate or shot
+boundaries and can be shared between team members.
+In total we clicked on 283 frames (7.7\,\%) in 27 shots, a median of about 6 per shot; nearly half of
+the clicks are in one shot, where we stepped through three fast sequences frame by frame.
+The other 21 shots (1{,}181 frames) were skipped.
+
+\subsubsection{SAM\,2 propagation}
+Each clicked shot is tracked with the SAM\,2.1 video predictor \cite{ravi2024sam2}
+\todo{confirm model size used for the final run, e.g.\ Hiera-T}.
+Long shots are processed in chunks of at most 160 frames to bound memory, and each frame is
+conditioned only on the four closest clicked frames; with SAM\,2's default of using all clicked
+frames, the run time grows sharply as clicks accumulate.
+The result is a binary mask of Jerry in every frame, from which we derive his bounding box, centre and
+area.
+
+\subsubsection{YOLO as an independent check}
+SAM\,2 carries the mask from frame to frame.
+This memory makes it robust to brief occlusion, but when it slips onto a lamp or onto Tom it keeps
+following the wrong object (Fig.~\ref{fig:yolo}).
+A detector that judges every frame on its own does not have this failure mode, but no detector knows
+Jerry: COCO \cite{lin2014coco} has no cartoon mouse, and the Tom-and-Jerry data sets shared online are
+small, come from other episodes and have unverified labels.
+We therefore train the detector on SAM\,2's own output, treating it as pseudo-labels
+\cite{lee2013pseudo}, but only on frames we trust.
+Of the 1{,}418 frames in which SAM\,2 shows Jerry we remove
+(a) every frame flagged as a \emph{glitch} and its two neighbours, where a glitch is a jump of the box
+centre by more than 80\,px, a change of mask area by more than a factor of 2 between consecutive frames,
+or a flicker (Jerry visible or invisible for at most 2 frames inside a shot),
+(b) masks that consist of several pieces (largest piece $<90$\,\% of the pixels),
+(c) stretches of mask that contain no click, where SAM\,2 picked something up on its own.
+This leaves 1{,}071 positive frames.
+Every third frame of the skipped shots (394 frames) serves as a negative, which teaches the detector
+to say ``no Jerry'' also when only Tom is visible.
+Six whole shots are held out for validation (177 positive and 20 negative frames), so that validation
+measures generalization to unseen shots rather than to neighbouring frames.
+
+We fine-tune YOLO11n \cite{ultralytics2024yolo11}, pre-trained on COCO, for a single class at an input
+size of 640 for up to 80 epochs with early stopping after 20 epochs without improvement; training
+stopped after 62 epochs (17\,min on a GPU) and the best weights are from epoch 42.
+The detector is then run on every frame.
+
+\subsubsection{Repair rules}
+For each tracked shot we compare SAM\,2's box with confident detections (confidence $\geq 0.6$,
+confirmed by a detection in a neighbouring frame):
+\begin{itemize}
+  \item \emph{Disagreement}: where a confident detection overlaps the mask's box with an IoU below 0.3
+        for at least two frames, inside a stretch that a click stands behind and not within two frames
+        of a click, the detected box becomes an additional SAM\,2 box prompt (one per 8 frames) and the
+        shot is tracked again (up to two rounds).
+  \item \emph{Unconfirmed mask}: a stretch of mask without any click or prompt in which the detector
+        agrees on fewer than half of the frames is removed.
+\end{itemize}
+Detections where SAM\,2 has no mask are only reported to the annotator, never added: YOLO's own false
+positives (motion streaks, furniture, the studio logo) would otherwise create a Jerry who is not there.
+The clicks therefore always win over the detector.
+In the final run the repair removed 89 frames of mask and added one box prompt.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{sam2_vs_yolo.jpg}
+  \caption{The same frame tracked by SAM\,2 alone (left) and with the YOLO check (right). SAM\,2 alone
+           has slid onto the lamp after Jerry left; the unconfirmed mask is removed.}
+  \label{fig:yolo}
+\end{figure}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Task 2: From Image Motion to a Stage Path}
+\label{sec:task2}
+
+\subsubsection{Measuring Jerry}
+From each mask we take Jerry's size $s = \sqrt{\text{area}}$ and his anchor $u$, the mean column of the
+lowest third of the mask.
+The lower body is used so that waving arms, a stretching neck or talking do not move the robot.
+All positions are measured in units of Jerry's size, which makes them invariant to zooms and to the
+framing of a new shot.
+Sizes from masks that touch the frame border, and sizes that deviate by more than a factor of 1.35 from
+their local median (occlusion, squash, objects in his hands), are replaced by interpolated values and
+then lightly smoothed in log space.
+
+\subsubsection{Compensating camera pans}
+In a cartoon the camera often follows the character, so Jerry can stay at the same screen position
+while he runs (Fig.~\ref{fig:pan}).
+We estimate the background shift between consecutive frames: ORB features \cite{rublee2011orb} are
+detected outside a dilated mask of Jerry, matched, and a partial affine motion is fitted with RANSAC
+\cite{fischler1981ransac} (reprojection threshold 3\,px).
+The fit is repeated on the remaining matches to find up to three rigid motions, since a character
+or an object that the camera follows can dominate the matches; a small ``pan inertia'' rule keeps an
+ongoing pan going where the strongest motion suddenly stands still.
+On flat backgrounds with fewer than 10 usable features we fall back to phase correlation
+\cite{kuglin1975phase} with Jerry painted over in the mean background grey.
+Failed frames are interpolated from their neighbours, isolated vertical shifts are discarded
+(cartoon pans are almost always horizontal), shifts below 1\,px are treated as noise, and the shifts
+are accumulated into a camera position $c$.
+
+Jerry's lateral position $X$ in the room, in Jerry sizes, starts at his screen position and integrates
+his motion relative to the background:
+\begin{align}
+  X_0 &= \frac{u_0 - W/2}{s_0}, \\
+  X_k &= X_{k-1} + \frac{(u_k + c_k) - (u_{k-1} + c_{k-1})}{(s_k + s_{k-1})/2},
+\end{align}
+with $W$ the frame width.
+His distance from the camera follows the pinhole model, $Z = f / s$, with the focal length $f$ set to
+the frame width; a bigger Jerry is closer to the camera and therefore closer to the audience.
+Each shot starts again from Jerry's screen position, since positions across a cut are not comparable.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{pan_band.png}
+  \caption{Two frames one second apart placed by the measured camera pan. On screen Jerry hardly
+           moves because the camera follows him; in the room he ran about four of his body sizes.}
+  \label{fig:pan}
+\end{figure}
+
+\subsubsection{Smoothing and standing phases}
+Mask-based measurements jitter.
+Because the whole clip is known before the show, we smooth each visible run with a constant-velocity
+Kalman filter \cite{kalman1960} followed by an RTS smoother \cite{rauch1965rts}.
+The backward pass uses future frames as well, so the smoothed position and velocity have no lag.
+Innovations beyond three standard deviations are down-weighted, which makes the smoother robust to
+single bad masks.
+Jerry \emph{stands} when his net lateral displacement over a 0.75\,s window is small (with hysteresis
+between 0.3 and 0.5 sizes and a minimum duration of 0.5\,s); gesturing makes the measured position
+wobble, but it gets nowhere.
+
+\subsubsection{Planning for a real robot}
+The clip is divided into \emph{movement blocks}, separated by cuts, by gaps where Jerry is out of view
+for more than 0.5\,s, and by standing phases of at least 1\,s.
+Within a block the robot copies Jerry's smoothed velocity, scaled from Jerry sizes to metres by
+\begin{equation}
+  k = \min\!\left(k_{\max},\; \frac{0.8\, v_{\max}}{P_{95}(\lVert \dot{\mathbf{p}} \rVert)}\right),
+\end{equation}
+so that fast but typical movements (95th percentile of the speed) use 80\,\% of the speed limit
+$v_{\max}$; the cap $k_{\max} = 0.12$\,m per size prevents a calm clip from being blown up.
+Depth changes are scaled by a further 0.5, as the size-based depth is noisier than the lateral position.
+Between blocks the robot repositions.
+We compare two rules for where the next block starts:
+\emph{center} returns the robot to the stage centre, and \emph{planned} moves it to where the next block
+fits best, on the side where Jerry appears on screen.
+
+The plan is shaped by what a real Scout Mini, a skid-steer robot, can do:
+\begin{itemize}
+  \item \emph{No crawling.} Speeds below 4\,cm/s inside a movement become zero, since motors stall or
+        stutter at a few cm/s; the velocity is smoothed with a zero-phase filter of 0.15\,s, which
+        limits jerk.
+  \item \emph{Little turning.} Wheel slip during turns is invisible to odometry.
+        The robot keeps its body parallel to the screen and drives forwards or backwards for Jerry's
+        lateral motion; each lateral run carries its depth change as one straight diagonal of at most
+        $20^\circ$.
+  \item \emph{Decisive repositioning} at peak speeds of 0.4\,m/s (Jerry out of view) or 0.2\,m/s
+        (Jerry standing), skipping moves under 5\,cm, and a return to the centre at the end.
+  \item \emph{Margins.} The robot's centre keeps 0.15\,m plus a drift margin of 0.15\,m from the stage
+        edge; speed, acceleration (1.5\,m/s, 1.5\,m/s$^2$), turn rate (2\,rad/s) and angular
+        acceleration are limited, and the reference is interpolated smoothly between video frames to
+        25\,Hz.
+\end{itemize}
+
+\subsubsection{Execution check in simulation}
+A plan that is smooth on paper may still be undrivable.
+We therefore drive every plan with the same feed-forward tracking controller that we use as a
+reference for the robot, against a simulated \emph{imperfect} Scout Mini, in 20 random runs.
+The model adds a command latency of 0.05--0.2\,s, first-order motor lag, a deadzone at crawling speeds,
+wheel slip while turning (75--100\,\% of the commanded rotation, $\pm5$\,\% left/right asymmetry) and a
+$\pm3$\,\% speed calibration error, and the controller sees the pose from wheel odometry (or from a gyro
+for the heading, Section~\ref{sec:task3}).
+The check reports how far the simulated robot ends up from the plan and whether its body ever
+leaves the stage.
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Task 3: Facing and Events}
+\label{sec:task3}
+
+Task 3 changes \emph{how} the robot moves along the Task 2 path, never \emph{where} it goes, so all
+Task 2 guarantees (stage limits, timing) carry over.
+
+\subsubsection{Facing}
+Jerry looks where he runs, but the Task 2 robot always faces the audience's right, so it drives every
+run to the left backwards.
+The facing layer turns the robot around ($180^\circ$, about 2.4\,s at the turn-rate and angular
+acceleration limits), and then drives the same path with the heading increased by $\pi$ and the sign of
+$v$ flipped.
+Turns are allowed only when nothing happens: while Jerry stands and the robot stands, or while
+Jerry is out of view, where the repositioning move becomes an arc.
+A turn must end before the next movement starts, and during it the robot covers exactly the planned
+displacement.
+Which runs to turn before is decided by dynamic programming over all lateral runs of the clip, with
+the nose direction as state and the cost
+\begin{equation}
+  J = \sum_{\text{runs}} T_{\text{backwards}} + \lambda \cdot N_{\text{turns}},
+\end{equation}
+where $T_{\text{backwards}}$ is the time spent facing away from the direction of the next visible
+motion and $\lambda = 1$\,s a penalty per turn, so that a short step does not earn a turn.
+Turns alternate between clockwise and counter-clockwise so that the rotation cancels out.
+Since a skid-steer robot's wheel odometry misjudges a $180^\circ$ turn by tens of degrees, the facing
+layer requires a gyro or an external heading measurement.
+
+\subsubsection{Events}
+\label{sec:events}
+Events are detected from quantities Tasks 1 and 2 already provide: Jerry's lateral position and its
+RTS velocity in sizes per second, the standing phases, and the shape of his mask.
+Body motion while standing is measured by the variation of $(u_{\text{all}} - u)/s$, the offset of the
+whole mask's centre from the lower-body anchor, plus the variation of the mask's log aspect ratio; a
+the same signals minus their 1\,s running median (the ``wiggle'') separates back-and-forth motion from a single change
+of posture.
+The mask's height-to-width ratio also tells whether he is upright: a lying or peeking Jerry has no
+clear upper body and feet.
+Table~\ref{tab:event-rules} lists the rules and the robot motion for each event.
+The robot motions take place on the spot or as a different rhythm on the same path, are symmetric so
+that they add no net rotation, and are checked by the execution check like any other path.
+The startle twist and shiver may use an angular acceleration of 8\,rad/s$^2$ and slow steps
+1.5\,m/s$^2$.
+
+\begin{table*}[t]
+  \centering
+  \caption{Task 3 events: detection rules and robot motions. Sizes = Jerry's size $s$; speeds from the
+           RTS velocity.}
+  \label{tab:event-rules}
+  \begin{tabular}{p{1.6cm}p{8.4cm}p{6.3cm}}
+    \toprule
+    Event & Detected when & Robot motion \\
+    \midrule
+    Startle & He bolts from standing or stops dead after running: speed $>3$\,sizes/s within 0.5\,s of a
+              standing phase of $\geq0.6$\,s, displacement $\geq0.75$ sizes, position change while
+              standing $<0.3$ sizes, mask reliable ($\geq75$\,\% of frames tracked, size within
+              $2\times$). &
+              A quick twist on the spot (up to $\pm20^\circ$); after a dead stop followed by a shiver. \\
+    Slow steps & Slow but steady motion, 0.5--2.5 sizes/s, not standing, for $\geq1$\,s (sneaking,
+                 creeping, pushing something heavy). &
+                 Stop-and-go steps over the same distance instead of a slow glide. \\
+    Gesturing & Upright (median height/width $\geq0.9$) for $\geq1.25$\,s while the upper body moves
+                back and forth against the feet (talking, waving, teasing). &
+                Fidget: wiggles on the spot (up to $\pm10^\circ$, 0.7\,Hz) while he gestures. \\
+    Wind-up & Upright with body motion for $\geq1$\,s, then running off within 1\,s at $>3$\,sizes/s
+              over $\geq1.5$ sizes; replaces a startle before the same bolt. &
+              Pulls back up to 8\,cm against the run direction, then comes forward, ending where and
+              when the run starts. \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Execution on the Robot}
+\label{sec:exec}
+
+\subsubsection{Localization}
+A fixed camera views the whole stage.
+In a one-time calibration the operator clicks the four stage corners in the image, measured at the
+height of the marker, which defines a homography from image to stage coordinates.
+An ArUco marker \cite{garrido2014aruco} (dictionary $4\times4$, sub-pixel corner refinement) is mounted
+flat on top of the robot, centred over the chassis.
+Its four corners, mapped through the homography, give the robot's position and yaw on the stage in
+every camera frame, which the camera PC streams to the robot PC over UDP.
+
+\subsubsection{Initial alignment}
+Before the show, the follower drives the robot to the plan's first pose: it turns towards it,
+approaches at up to 0.2\,m/s and aligns the yaw at up to 0.6\,rad/s.
+Once the camera pose is within 3\,cm and 0.06\,rad of the target and the odometry reports the robot at
+rest for 0.4\,s, the odometry frame is aligned to the camera's stage frame.
+
+\subsubsection{Synchronization}
+The video is played with mpv; a bridge reads the playback position through mpv's IPC socket and sends
+it, together with the play/pause state, to the robot PC 25 times per second.
+The video position, not the robot PC's clock, indexes the plan, so pausing the video pauses the robot
+and the two cannot drift apart.
+Pausing commands zero velocity; resuming samples the current video position and ramps up.
+
+\subsubsection{Tracking control}
+At 25\,Hz the follower interpolates the plan at the current video time and computes, with the pose
+errors expressed in the robot frame (forward $e_x$, lateral $e_y$, heading $e_\theta$),
+\begin{align}
+  v &= v_r \cos e_\theta + k_x e_x, \\
+  \omega &= \omega_r + k_y v_r e_y + k_\theta e_\theta,
+\end{align}
+with $k_x = 1.8$, $k_y = 5.0$, $k_\theta = 3.0$, a Kanayama-style law \cite{kanayama1990stable} with the
+plan's velocities as feed-forward.
+Commands are limited to 1\,m/s, 2.1\,rad/s, 1.6\,m/s$^2$ and 7.2\,rad/s$^2$ and published on
+\texttt{/cmd\_vel}.
+The pose comes from the robot's odometry, transformed into the stage frame.
+Every accepted camera observation corrects that transform by a fraction 0.2 of the innovation, at most
+3\,cm and 0.04\,rad per observation, so the corrections remove drift without jolting the robot;
+observations more than 0.35\,m or 0.6\,rad away from the prediction, or outside the stage, are
+rejected.
+When the marker is occluded the robot continues on odometry.
+For safety the run aborts (zero velocity) on stale odometry (0.25\,s), a lost video stream (0.3\,s), a
+jump in the video position, or a tracking error above 0.35\,m or 0.8\,rad.

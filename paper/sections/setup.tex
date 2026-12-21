@@ -1,0 +1,47 @@
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Data}
+We use one \emph{Tom and Jerry} cartoon of 457.6\,s ($640\times360$, 23.98\,frames/s), processed at
+8\,frames/s (3{,}661 frames, 48 shots).
+Jerry appears in 27 shots; the other 21 show only Tom, other characters or titles.
+
+\subsection{Hardware and software}
+\begin{itemize}
+  \item \textbf{Robot:} AgileX Scout Mini, a four-wheel skid-steer base of about
+        $0.61\times0.58$\,m, driven through its ROS\,2 driver (\texttt{/cmd\_vel} in,
+        \texttt{/odom} out), with a laptop on board.
+  \item \textbf{Stage:} a $3\times2$\,m area in front of the screen \todo{describe the real stage, screen and
+        room used for the demo}.
+  \item \textbf{Localization:} a fixed camera above the stage and a printed ArUco marker
+        on the robot \todo{camera model and mounting height}.
+  \item \textbf{Playback:} mpv on a separate PC, connected to the robot PC by a local network; the
+        pose and clock streams are UDP.
+  \item \textbf{Offline pipeline:} Python with SAM\,2.1, Ultralytics YOLO11, OpenCV and NumPy.
+        SAM\,2 and YOLO training run on a CUDA GPU; Tasks 2 and 3 run on a laptop CPU in a few
+        minutes for the whole clip.
+\end{itemize}
+
+\subsection{Plan settings}
+The plan handed to the robot uses the \emph{planned} start rule with the facing layer and all four
+events, $v_{\max} = 1.5$\,m/s, $a_{\max} = 1.5$\,m/s$^2$ and $\omega_{\max} = 2$\,rad/s, and keeps the
+robot's centre 0.15\,m plus a drift margin of 0.15\,m from the stage edge (the body may reach over the
+edge by up to about 12\,cm while turned).
+
+\subsection{Evaluations}
+\begin{enumerate}
+  \item \textbf{Tracking against hand labels.} 250 frames drawn at random from 43 of the 48 shots, with
+        clicked frames excluded, labeled by hand with a box around Jerry (or ``not visible'') without
+        seeing our output. We report how often Jerry is found and the box IoU \cite{everingham2010voc}.
+  \item \textbf{YOLO check.} SAM\,2 alone versus SAM\,2 with the repair: glitches as defined in
+        Section~\ref{sec:task1}, and the validation precision, recall and mAP of the detector.
+  \item \textbf{Plan quality.} For both start rules, with and without Task 3: how well the robot follows
+        Jerry (same lateral direction, correlation of lateral velocities, lag) and how drivable the plan
+        is (jerk, crawling, turning, clearance and the 20-run execution check).
+  \item \textbf{Event detection.} Blind hand labels of the whole video, followed by adjudication of all
+        disagreements (Section~\ref{sec:eval-events}).
+  \item \textbf{Synchronization on the real robot.} A recording of a 7-minute run shows the clip
+        and the stage side by side; we correlate the robot's visible motion with the planned speed.
+  \item \textbf{Audience study.} Participants watch the same highlight clip with and without the robot
+        (Section~\ref{sec:userstudy}).
+\end{enumerate}

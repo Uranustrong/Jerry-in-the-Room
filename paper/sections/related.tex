@@ -1,0 +1,47 @@
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Physical effects for media.}
+Multi-sensorial media (``mulsemedia'') add motion, wind, scent or haptics to audio-visual content and
+have been shown to raise immersion and enjoyment, but authoring the effects remains a manual,
+per-title task \cite{ghinea2014mulsemedia}.
+We generate one kind of effect, a moving actor, automatically from the video.
+
+\textbf{Expressive robot motion.}
+The principles of traditional animation \cite{lasseter1987principles}, such as anticipation,
+follow-through and timing, have been applied to make robots readable and lifelike
+\cite{takayama2011expressing, ribeiro2012illusion}, and Hoffman and Ju argue that a robot's movement
+should be designed as carefully as its form \cite{hoffman2014designing}.
+Our wind-up event is literally anticipation: the robot pulls back before it dashes.
+Unlike these works, which hand-design gestures, we detect when to use them from the source video.
+
+\textbf{Motion from video.}
+Learning physical skills from monocular video has been shown for simulated characters
+\cite{peng2018sfv}, where a pose estimator recovers a full body.
+Cartoons break the assumptions of such estimators (no consistent skeleton, squash and stretch,
+smear frames), and our robot has only three degrees of freedom, so we retarget the motion of the
+whole character: his floor position, his heading and a small set of motion events.
+
+\textbf{Video object segmentation and detection.}
+Semi-supervised video object segmentation propagates a mask given in a few frames through a video;
+memory-based models such as XMem \cite{cheng2022xmem} and SAM\,2 \cite{ravi2024sam2} are the state
+of the art and accept clicks or boxes as prompts.
+Their memory is also their weakness: once they lock onto a wrong object they follow it.
+One-stage detectors in the YOLO family \cite{redmon2016yolo, ultralytics2024yolo11} judge each
+frame independently, but need labeled data for a new class, and COCO \cite{lin2014coco}, on which they
+are pre-trained, contains no cartoon mouse.
+We combine the two: SAM\,2 creates pseudo-labels \cite{lee2013pseudo} from its own clean frames, and the
+resulting detector checks SAM\,2.
+Open-vocabulary detectors such as Grounding DINO \cite{liu2023grounding} could replace the training step
+and are a natural extension.
+
+\textbf{Camera motion and smoothing.}
+We estimate camera pans with ORB features \cite{rublee2011orb} and RANSAC \cite{fischler1981ransac},
+falling back to phase correlation \cite{kuglin1975phase} on flat backgrounds, and smooth the measured
+motion with a Kalman filter \cite{kalman1960} and a Rauch--Tung--Striebel (RTS) smoother
+\cite{rauch1965rts}, which is possible because the whole clip is known in advance.
+
+\textbf{Trajectory tracking and localization.}
+Our follower is a feed-forward tracking controller in the style of Kanayama et al.\
+\cite{kanayama1990stable}; the robot is localized on stage with ArUco fiducial markers
+\cite{garrido2014aruco} and runs on ROS\,2 \cite{macenski2022ros2}.
