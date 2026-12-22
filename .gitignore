@@ -24,6 +24,9 @@ __pycache__/
 # Scratch files
 output.txt
 
+# Camera calibration file 
+stage.json
+
 # Local copies of results and slides (large)
 output_bigger_stage.zip
 outputs 2/
