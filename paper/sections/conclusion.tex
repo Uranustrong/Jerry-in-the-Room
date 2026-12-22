@@ -1,0 +1,44 @@
+\section{Discussion and Conclusions}
+\label{sec:conclusion}
+
+We turned a 7.6-minute cartoon into a performance by a mobile robot with a pipeline that needs only a
+few clicks per shot.
+Three design choices carried the project.
+
+\emph{Use the whole clip.}
+Since the show is known in advance, every step can look into the future: the RTS smoother has no lag,
+the planner moves the robot to where the next run fits before Jerry appears, and the facing layer
+chooses its turns for the whole clip.
+The robot is therefore never late because of the pipeline, only because of the hardware.
+
+\emph{Plan for the real robot, not the ideal one.}
+Avoiding crawling speeds and unnecessary turning, keeping a drift margin and checking every plan against
+an imperfect robot model let us find problems before the robot did, and pointed early to the one sensor
+we could not do without, an external heading.
+
+\emph{Be careful where a mistake is visible.}
+The YOLO check deletes a mask only where no click supports it, and the startle rule is strict: a false
+twist is noticed at once by an audience, a missing one is not.
+The event evaluation shows the price, a startle recall of 29\,\%, and that the blind labels and our rules
+disagree on what counts as an event far more than the detector and its rules do.
+
+\textbf{Limitations.}
+All results are on a single cartoon, and the event thresholds were tuned on it.
+Depth from size is coarse, so depth motion is scaled down.
+The tracking evaluation uses one labeler and covers 96 frames with Jerry, and the detector's
+validation is measured against SAM\,2 pseudo-labels.
+The robot has three degrees of freedom: it can show where Jerry goes, his rhythm and a few gestures, but
+not jumps, falls or what he holds.
+
+\textbf{Future work.}
+An open-vocabulary detector \cite{liu2023grounding} could replace the YOLO training and make the
+pipeline work on a new cartoon without clicks for the check.
+Event thresholds should be tuned on separately labeled cartoons, with a second labeler.
+On the robot side, compensating the measured 0.25\,s lag by look-ahead, and adding light, sound or a
+second robot for Tom, are natural next steps.
+
+\section*{Code and Video}
+Source code: \url{https://github.com/Uranustrong/Jerry-in-the-Room}
+\todo{make the repository public or add the TAs, and merge \texttt{feature/scout-mini-tracking} into
+\texttt{main}}.\\
+Demo video (Team9\_Jerry\_in\_the\_Room.mp4): \todo{YouTube or Google Drive link}.

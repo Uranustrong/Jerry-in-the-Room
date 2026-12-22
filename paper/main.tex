@@ -1,0 +1,183 @@
+% Jerry in the Room: final project report (IEEE conference style).
+% Build from paper/:
+%   latexmk -synctex=1 -interaction=nonstopmode -file-line-error -xelatex -outdir=build -auxdir=build/main main.tex
+\documentclass[conference]{IEEEtran}
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]  % Times, as IEEEtran expects (xelatex has no ptm)
+\usepackage{xeCJK}
+\setCJKmainfont{Heiti TC}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\graphicspath{{figures/}}
+% Marks the places that still need a team decision or a number; remove before submission.
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\begin{document}
+
+\title{Jerry in the Room: Turning a Cartoon into a\\Synchronized Mobile-Robot Performance}
+
+\author{
+\IEEEauthorblockN{宋和峻 (B12902066), 林靖昀 (B12902116), Artur Merkel (R14944070), 黃睿加 (R14922193)}
+\IEEEauthorblockA{Team 9, Robotics (Fall 2026), National Taiwan University}
+}
+
+\maketitle
+
+\begin{abstract}
+Physical effects make watching a film more immersive, but in 4D cinemas each effect is authored by hand.
+We present a pipeline that turns a cartoon clip automatically into a timed motion plan for a mobile robot
+that performs the main character's movement on a stage in front of the screen.
+Our case study is a 7.6-minute \emph{Tom and Jerry} cartoon performed by an AgileX Scout Mini on a
+3\,m\,$\times$\,2\,m stage.
+Offline, (1) SAM\,2 tracks Jerry shot by shot from a few clicks, checked by a YOLO detector trained on
+SAM\,2's own clean frames; (2) Jerry's image motion is lifted to a path on the stage, compensating
+camera pans with feature matching and smoothing with a Kalman/RTS smoother, and planned so that a real
+skid-steer robot can drive it; (3) a facing layer and four detected events (startle, slow steps,
+gesturing, wind-up) change \emph{how} the robot moves without changing \emph{where}.
+Online, a ROS\,2 follower tracks the plan at 25\,Hz, synchronized to the video player's clock and
+corrected by a ceiling camera that localizes an ArUco marker on the robot.
+On 250 randomly chosen hand-labeled frames our tracking finds Jerry in all 96 frames that show him,
+with a correct box (IoU\,$\geq$\,0.5) in 92.
+The event detector is 88\,\% precise and finds 70\,\% of the events after adjudication.
+In simulation with a perturbed robot model the plan is followed within 2.7\,cm RMS and never leaves the stage.
+\end{abstract}
+
+\begin{IEEEkeywords}
+robot performance, video object tracking, motion retargeting, trajectory planning, human--robot interaction
+\end{IEEEkeywords}
+
+\input{sections/intro}
+\input{sections/related}
+\input{sections/method}
+\input{sections/setup}
+\input{sections/results}
+\input{sections/conclusion}
+\input{sections/division}
+
+\begin{thebibliography}{99}
+
+\bibitem{ghinea2014mulsemedia}
+G.~Ghinea, C.~Timmerer, W.~Lin, and S.~R. Gulliver,
+``Mulsemedia: State of the art, perspectives, and challenges,''
+\emph{ACM Trans. Multimedia Comput. Commun. Appl.}, vol.~11, no.~1s, 2014.
+
+\bibitem{lasseter1987principles}
+J.~Lasseter,
+``Principles of traditional animation applied to 3D computer animation,''
+in \emph{Proc. SIGGRAPH}, 1987, pp.~35--44.
+
+\bibitem{takayama2011expressing}
+L.~Takayama, D.~Dooley, and W.~Ju,
+``Expressing thought: Improving robot readability with animation principles,''
+in \emph{Proc. ACM/IEEE Int. Conf. Human-Robot Interaction (HRI)}, 2011, pp.~69--76.
+
+\bibitem{ribeiro2012illusion}
+T.~Ribeiro and A.~Paiva,
+``The illusion of robotic life: Principles and practices of animation for robots,''
+in \emph{Proc. ACM/IEEE Int. Conf. Human-Robot Interaction (HRI)}, 2012, pp.~383--390.
+
+\bibitem{hoffman2014designing}
+G.~Hoffman and W.~Ju,
+``Designing robots with movement in mind,''
+\emph{J. Human-Robot Interaction}, vol.~3, no.~1, pp.~89--122, 2014.
+
+\bibitem{peng2018sfv}
+X.~B. Peng, A.~Kanazawa, J.~Malik, P.~Abbeel, and S.~Levine,
+``SFV: Reinforcement learning of physical skills from videos,''
+\emph{ACM Trans. Graphics}, vol.~37, no.~6, 2018.
+
+\bibitem{ravi2024sam2}
+N.~Ravi \emph{et al.},
+``SAM 2: Segment anything in images and videos,''
+arXiv:2408.00714, 2024.
+
+\bibitem{cheng2022xmem}
+H.~K. Cheng and A.~G. Schwing,
+``XMem: Long-term video object segmentation with an Atkinson--Shiffrin memory model,''
+in \emph{Proc. ECCV}, 2022.
+
+\bibitem{redmon2016yolo}
+J.~Redmon, S.~Divvala, R.~Girshick, and A.~Farhadi,
+``You only look once: Unified, real-time object detection,''
+in \emph{Proc. IEEE CVPR}, 2016, pp.~779--788.
+
+\bibitem{ultralytics2024yolo11}
+G.~Jocher and J.~Qiu,
+``Ultralytics YOLO11,'' software, 2024. [Online]. Available: \url{https://github.com/ultralytics/ultralytics}
+
+\bibitem{lin2014coco}
+T.-Y. Lin \emph{et al.},
+``Microsoft COCO: Common objects in context,''
+in \emph{Proc. ECCV}, 2014, pp.~740--755.
+
+\bibitem{lee2013pseudo}
+D.-H. Lee,
+``Pseudo-label: The simple and efficient semi-supervised learning method for deep neural networks,''
+in \emph{ICML Workshop on Challenges in Representation Learning}, 2013.
+
+\bibitem{liu2023grounding}
+S.~Liu \emph{et al.},
+``Grounding DINO: Marrying DINO with grounded pre-training for open-set object detection,''
+arXiv:2303.05499, 2023.
+
+\bibitem{rublee2011orb}
+E.~Rublee, V.~Rabaud, K.~Konolige, and G.~Bradski,
+``ORB: An efficient alternative to SIFT or SURF,''
+in \emph{Proc. IEEE ICCV}, 2011, pp.~2564--2571.
+
+\bibitem{fischler1981ransac}
+M.~A. Fischler and R.~C. Bolles,
+``Random sample consensus: A paradigm for model fitting with applications to image analysis and automated cartography,''
+\emph{Commun. ACM}, vol.~24, no.~6, pp.~381--395, 1981.
+
+\bibitem{kuglin1975phase}
+C.~D. Kuglin and D.~C. Hines,
+``The phase correlation image alignment method,''
+in \emph{Proc. IEEE Int. Conf. Cybernetics and Society}, 1975, pp.~163--165.
+
+\bibitem{kalman1960}
+R.~E. Kalman,
+``A new approach to linear filtering and prediction problems,''
+\emph{J. Basic Engineering}, vol.~82, no.~1, pp.~35--45, 1960.
+
+\bibitem{rauch1965rts}
+H.~E. Rauch, F.~Tung, and C.~T. Striebel,
+``Maximum likelihood estimates of linear dynamic systems,''
+\emph{AIAA Journal}, vol.~3, no.~8, pp.~1445--1450, 1965.
+
+\bibitem{flash1985minjerk}
+T.~Flash and N.~Hogan,
+``The coordination of arm movements: An experimentally confirmed mathematical model,''
+\emph{J. Neuroscience}, vol.~5, no.~7, pp.~1688--1703, 1985.
+
+\bibitem{kanayama1990stable}
+Y.~Kanayama, Y.~Kimura, F.~Miyazaki, and T.~Noguchi,
+``A stable tracking control method for an autonomous mobile robot,''
+in \emph{Proc. IEEE ICRA}, 1990, pp.~384--389.
+
+\bibitem{garrido2014aruco}
+S.~Garrido-Jurado, R.~Mu\~noz-Salinas, F.~J. Madrid-Cuevas, and M.~J. Mar\'in-Jim\'enez,
+``Automatic generation and detection of highly reliable fiducial markers under occlusion,''
+\emph{Pattern Recognition}, vol.~47, no.~6, pp.~2280--2292, 2014.
+
+\bibitem{macenski2022ros2}
+S.~Macenski, T.~Foote, B.~Gerkey, C.~Lalancette, and W.~Woodall,
+``Robot Operating System 2: Design, architecture, and uses in the wild,''
+\emph{Science Robotics}, vol.~7, no.~66, 2022.
+
+\bibitem{everingham2010voc}
+M.~Everingham, L.~Van~Gool, C.~K.~I. Williams, J.~Winn, and A.~Zisserman,
+``The PASCAL visual object classes (VOC) challenge,''
+\emph{Int. J. Computer Vision}, vol.~88, no.~2, pp.~303--338, 2010.
+
+\end{thebibliography}
+
+\end{document}

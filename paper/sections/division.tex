@@ -1,0 +1,42 @@
+\section{Work Division}
+\label{sec:division}
+% Drafted from the git history (commit authors and messages); every member should check and complete
+% their own row before submission.
+
+\begin{table}[h]
+  \centering
+  \caption{Work division \todo{each member: check and complete your row}.}
+  \label{tab:division}
+  \begin{tabular}{p{1.9cm}p{5.9cm}}
+    \toprule
+    Member & Contributions \\
+    \midrule
+    宋和峻 &
+      Task~1 tracking tool: SAM\,2 tracking of the whole video per shot, the click annotation window,
+      reuse of clicks across settings, limiting the conditioning frames.
+      Clicking Jerry in the video.
+      Event evaluation: blind labeling and review tools, annotation guide, labeling and adjudication,
+      analysis of the missed startles.
+      Audience study: highlight clips, questionnaire and online forms.
+      Evaluation slides and this report. \\
+    \addlinespace
+    林靖昀 & \todo{fill in} \\
+    \addlinespace
+    Artur Merkel &
+      Task~1 YOLO check (data set from the SAM\,2 masks, training, repair) and the one-command Task~1
+      pipeline.
+      Task~2: measurement, camera-pan compensation, Kalman/RTS smoothing, the \emph{center} and
+      \emph{planned} variants, planning for the Scout Mini, scoring and the execution check.
+      Task~3: facing layer and the four events.
+      Larger stage and faster motions for the final plan. \\
+    \addlinespace
+    黃睿加 &
+      Robot side: ROS\,2 trajectory follower for the Scout Mini, ArUco tracking with interactive stage
+      calibration, automatic initial alignment, continuous ArUco correction of odometry, synchronization
+      with mpv playback, and synchronization logging and analysis. \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\todo{Add who prepared the stage, ran the robot during the demo, recorded and edited the demo video, and made
+the slides; add the tracking evaluation (250 frames) to the right member.}

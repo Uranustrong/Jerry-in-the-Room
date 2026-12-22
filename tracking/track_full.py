@@ -12,6 +12,9 @@ Pipeline (each stage is cached in --out, so re-running resumes where it stopped)
   4. Track               SAM2 per shot; long shots are processed in
                          chunks of --max-chunk frames, each chunk
                          seeded with the mask from the previous one -> masks/shot_XXX.npz
+  4b. Repair (--yolo)    compare each shot with the YOLO detections (yolo_jerry.py): where a confident YOLO box
+                         and the mask disagree, the box becomes a SAM2 prompt and the shot is re-tracked; mask
+                         stretches without a click or prompt that YOLO does not confirm are dropped -> yolo_prompts.json
   5. Render              full-length H.264 video + per-frame CSV  -> jerry_full.mp4, jerry_full.csv
 
 Usage (from the project root):
@@ -26,8 +29,12 @@ Usage (from the project root):
   # to outputs/full/shots/shot_XXX.mp4 (+ .csv); the full video is not re-rendered:
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --shots 3
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --shots 3 --redo 3   # re-click shot 3 and check it
+  # re-click shots without tracking them here (track them later, e.g. on a GPU, with --no-annotate):
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --redo 8 24 40 --annotate-only
   # track/render only what is annotated so far, without opening any click window:
   PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --no-annotate
+  # repair the tracking with YOLO (after yolo_jerry.py dataset / train / detect):
+  PYTORCH_ENABLE_MPS_FALLBACK=1 python tracking/track_full.py --no-annotate --yolo
 
 Reusing clicks:
   Clicks are matched to shots by their time in the original video, so they survive changes to
@@ -39,7 +46,7 @@ Controls in the click window:
   Left / Right arrow : previous / next frame within the shot
   Down / Up arrow    : jump 10 frames back / forward
   Left click         : mark Jerry
-  Right click        : mark background / Tom
+  Right click        : mark background / Tom (a frame with only right clicks = Jerry is not in this frame)
   [ / ]              : jump to the previous / next frame that has marks
   Backspace          : clear points on the current frame
   Enter              : confirm; clicks on *every* frame of the shot are kept and all are used
@@ -65,6 +72,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
+import jerry_masks as jm
+
 ROOT = Path(__file__).resolve().parent.parent
 
 p = argparse.ArgumentParser()
@@ -88,6 +97,14 @@ p.add_argument("--shots", type=int, nargs="+", default=None, metavar="ID",
                help="process only these shot ids; renders each to shots/shot_XXX.mp4 instead of the full video")
 p.add_argument("--no-annotate", action="store_true",
                help="do not open click windows; track and render only the shots annotated so far")
+p.add_argument("--annotate-only", action="store_true",
+               help="only open the click windows and save the clicks; track later (e.g. on a GPU) with --no-annotate")
+p.add_argument("--yolo", action="store_true",
+               help="use the YOLO detections (yolo_boxes.csv from yolo_jerry.py detect) to repair the tracking")
+p.add_argument("--yolo-conf", type=float, default=0.6, help="min YOLO confidence for a box prompt")
+p.add_argument("--yolo-iou", type=float, default=0.3, help="mask and YOLO box disagree below this overlap (IoU)")
+p.add_argument("--yolo-spacing", type=int, default=8, help="one box prompt per this many disagreeing frames")
+p.add_argument("--yolo-rounds", type=int, default=2, help="repair rounds (compare, add prompts, re-track)")
 args = p.parse_args()
 
 out = Path(args.out)
@@ -95,6 +112,7 @@ frames_dir = out / "frames"
 masks_dir = out / "masks"
 shots_path = out / "shots.json"
 prompts_path = out / "prompts.json"
+yolo_prompts_path = out / "yolo_prompts.json"
 meta_path = out / "meta.json"
 out.mkdir(parents=True, exist_ok=True)
 masks_dir.mkdir(exist_ok=True)
@@ -117,6 +135,12 @@ def parse_time(s):
     return sum(float(v) * 60 ** i for i, v in enumerate(reversed(s.split(":")))) if s else 0.0
 
 
+def same_video(a, b):
+    """Same video file? Compared by file name only, so an output folder made on another computer (other path) still
+    counts as the same video."""
+    return os.path.basename(str(a).replace("\\", "/")).lower() == os.path.basename(str(b).replace("\\", "/")).lower()
+
+
 def clicks_of(pr):
     """Clicks of a saved shot answer as [{"frame", "points", "labels"}, ...] (also reads the old one-frame format)."""
     if "clicks" in pr:
@@ -137,7 +161,7 @@ def load_click_records(folder):
     old_prompts = load_json(folder / "prompts.json", None)
     if not (old_meta and old_shots and old_prompts):
         return []
-    if old_meta["video"] != os.path.abspath(args.video):
+    if not same_video(old_meta["video"], args.video):
         print(f"  ignoring clicks in {folder}: they belong to a different video")
         return []
     off, f = parse_time(old_meta["start"]), old_meta["fps"]
@@ -161,14 +185,17 @@ for d in args.import_clicks:
 
 
 # ---------- 1. Extract frames ----------
-# The extraction settings are stored in meta.json; if they change, everything is rebuilt.
+# The extraction settings are stored in meta.json; if they change, everything is rebuilt. The video is compared by
+# file name only, so frames extracted on another computer (other path) are kept.
 meta = {"video": os.path.abspath(args.video), "start": args.start, "end": args.end, "fps": args.fps}
-if load_json(meta_path, None) != meta or not frames_dir.exists():
+old_meta = load_json(meta_path, None)
+if (not frames_dir.exists() or old_meta is None or not same_video(old_meta["video"], meta["video"])
+        or any(old_meta[k] != meta[k] for k in ("start", "end", "fps"))):
     print("Extracting frames ...")
     for path in (frames_dir, masks_dir):
         shutil.rmtree(path, ignore_errors=True)
         path.mkdir(parents=True)
-    for path in (shots_path, prompts_path):
+    for path in (shots_path, prompts_path, yolo_prompts_path):
         path.unlink(missing_ok=True)
     cmd = ["ffmpeg", "-loglevel", "error"]
     if args.start:
@@ -208,6 +235,7 @@ if shots is None or shots.get("threshold") != args.scene_threshold:
     for f in masks_dir.glob("*.npz"):  # shot ids changed, old masks are invalid
         f.unlink()
     prompts_path.unlink(missing_ok=True)
+    yolo_prompts_path.unlink(missing_ok=True)
 shot_ranges = shots["shots"]
 print(f"{len(shot_ranges)} shots")
 if args.shots:
@@ -379,28 +407,47 @@ for sid in [] if args.no_annotate else todo:
             f"Stopped at shot {sid}; answers confirmed so far are saved in {prompts_path} "
             f"(shot {sid} keeps its previous answer).\n"
             f"{hint}, or add --no-annotate to track only what is annotated.")
-    if result != previous:  # changed answer -> its old tracking result is invalid
+    if result != previous:  # changed answer -> its old tracking result (and the YOLO repairs of it) is invalid
         (masks_dir / f"shot_{sid:03d}.npz").unlink(missing_ok=True)
+        yolo_prompts = load_json(yolo_prompts_path, {})
+        if yolo_prompts.pop(str(sid), None) is not None:
+            save_json(yolo_prompts_path, yolo_prompts)
     prompts[str(sid)] = result
     save_json(prompts_path, prompts)
     status = ("skipped" if result is None else
               f"clicks on {len(result['clicks'])} frame(s): {[c['frame'] for c in result['clicks']]}")
     print(f"  shot {sid}: frames {a}-{b - 1}, {status}")
 
+if args.annotate_only:
+    untracked = [sid for sid in sorted(selected)
+                 if prompts.get(str(sid)) and not (masks_dir / f"shot_{sid:03d}.npz").exists()]
+    print(f"--annotate-only: clicks saved in {prompts_path}; shots to track: {untracked} "
+          "(run with --no-annotate, e.g. on a GPU)")
+    raise SystemExit(0)
+
 # ---------- 4. Track each shot with SAM2 ----------
+# shot id (str) -> [{"frame", "box": [x1, y1, x2, y2], "conf"}]: box prompts from YOLO (--yolo), used with the clicks
+yolo_prompts = load_json(yolo_prompts_path, {})
 to_track = [sid for sid in sorted(selected)
             if prompts.get(str(sid)) and not (masks_dir / f"shot_{sid:03d}.npz").exists()]
-if to_track:
-    from sam2.build_sam import build_sam2_video_predictor
+device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+predictor = None
 
-    device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
-    cfg = {"tiny": "t", "small": "s", "base_plus": "b+", "large": "l"}[args.model]
-    predictor = build_sam2_video_predictor(
-        f"configs/sam2.1/sam2.1_hiera_{cfg}.yaml",
-        os.path.join(args.ckpt_dir, f"sam2.1_hiera_{args.model}.pt"),
-        device=device,
-        hydra_overrides_extra=[f"++model.max_cond_frames_in_attn={args.max_cond_frames}"],
-    )
+
+def load_predictor():
+    global predictor
+    if predictor is None:
+        from sam2.build_sam import build_sam2_video_predictor
+        cfg = {"tiny": "t", "small": "s", "base_plus": "b+", "large": "l"}[args.model]
+        predictor = build_sam2_video_predictor(
+            f"configs/sam2.1/sam2.1_hiera_{cfg}.yaml",
+            os.path.join(args.ckpt_dir, f"sam2.1_hiera_{args.model}.pt"),
+            device=device,
+            hydra_overrides_extra=[f"++model.max_cond_frames_in_attn={args.max_cond_frames}"],
+        )
+
+
+if to_track:
     total = sum(shot_ranges[s][1] - shot_ranges[s][0] for s in to_track)
     print(f"Tracking {len(to_track)} shots ({total} frames) on {device}")
 
@@ -422,11 +469,12 @@ def link_or_copy(src, dst):
 def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
     """
     Run SAM2 on global frames [c0, c1).
-    clicks: [{"frame", "points", "labels"}] inside the chunk (global frame ids).
+    clicks: [{"frame", "points", "labels"}] or YOLO box prompts [{"frame", "box"}] inside the chunk (global frame ids).
     seed_mask: mask carried over from the neighbouring chunk, placed on the chunk's first frame
     (or last frame with seed_at_end=True, which then propagates backwards only).
     Returns {global frame idx: bool mask}.
     """
+    load_predictor()
     with tempfile.TemporaryDirectory() as tmp:
         # SAM2 wants a folder of 00000.jpg, 00001.jpg, ...: link the chunk's frames into one
         for j, gi in enumerate(range(c0, c1)):
@@ -434,6 +482,14 @@ def run_chunk(c0, c1, clicks=(), seed_mask=None, seed_at_end=False):
         with torch.inference_mode():
             state = predictor.init_state(video_path=tmp, offload_video_to_cpu=True)
             for c in clicks:
+                if "box" in c:
+                    predictor.add_new_points_or_box(state, frame_idx=c["frame"] - c0, obj_id=1,
+                                                    box=np.array(c["box"], dtype=np.float32))
+                    continue
+                if 1 not in c["labels"]:
+                    # Only right-clicks: Jerry is not in this frame (SAM2 had slid onto something else)
+                    predictor.add_new_mask(state, frame_idx=c["frame"] - c0, obj_id=1, mask=np.zeros((h, w), bool))
+                    continue
                 predictor.add_new_points_or_box(
                     state, frame_idx=c["frame"] - c0, obj_id=1,
                     points=np.array(c["points"], dtype=np.float32), labels=np.array(c["labels"], dtype=np.int32))
@@ -486,17 +542,145 @@ def track_shot(a, b, clicks):
     return masks
 
 
-for n_done, sid in enumerate(to_track, 1):
-    a, b = shot_ranges[sid]
+def shot_prompts(sid):
+    """The clicks of a shot plus its YOLO box prompts (a click wins if both are on the same frame)."""
     clicks = prompts[str(sid)]["clicks"]
-    print(f"[{n_done}/{len(to_track)}] shot {sid}: frames {a}-{b - 1}, clicks on {len(clicks)} frame(s)")
-    masks = track_shot(a, b, clicks)
+    taken = {c["frame"] for c in clicks}
+    return clicks + [y for y in yolo_prompts.get(str(sid), []) if y["frame"] not in taken]
+
+
+def save_masks(sid, arr):
+    np.savez_compressed(masks_dir / f"shot_{sid:03d}.npz", masks=np.packbits(arr, axis=-1), width=w)
+
+
+def track_and_save(sid):
+    a, b = shot_ranges[sid]
+    masks = track_shot(a, b, shot_prompts(sid))
     # Frames not reached (Jerry lost before a chunk boundary) stay empty
     arr = np.zeros((b - a, h, w), dtype=bool)
     for gi, m in masks.items():
         if a <= gi < b:
             arr[gi - a] = m
-    np.savez_compressed(masks_dir / f"shot_{sid:03d}.npz", masks=np.packbits(arr, axis=-1), width=w)
+    save_masks(sid, arr)
+
+
+for n_done, sid in enumerate(to_track, 1):
+    a, b = shot_ranges[sid]
+    n_yolo = len(shot_prompts(sid)) - len(prompts[str(sid)]["clicks"])
+    print(f"[{n_done}/{len(to_track)}] shot {sid}: frames {a}-{b - 1}, clicks on {len(prompts[str(sid)]['clicks'])} "
+          f"frame(s)" + (f", {n_yolo} YOLO box(es)" if n_yolo else ""))
+    track_and_save(sid)
+
+
+# ---------- 4b. Repair with YOLO (--yolo) ----------
+# YOLO (yolo_jerry.py) gives a box per frame, independent of SAM2's memory. Where both disagree, the box is given
+# to SAM2 as a prompt and the shot is tracked again; where SAM2 shows a mask on its own (no click, no box prompt in
+# that stretch) and YOLO does not see Jerry there, the mask is dropped (SAM2 picked up something else).
+def runs_of(frames, gap=2):
+    """Sorted frame ids grouped into runs, allowing gaps of up to `gap` frames."""
+    out = []
+    for f in sorted(frames):
+        if out and f - out[-1][-1] <= gap + 1:
+            out[-1].append(f)
+        else:
+            out.append([f])
+    return out
+
+
+def yolo_disagreements(sid, masks, boxes):
+    """
+    New box prompts for shot sid: at the start of (and every --yolo-spacing frames in) each run of frames where
+    a confident, confirmed YOLO box and the SAM2 mask disagree. Frames next to a click or a prompt are left alone.
+    YOLO only corrects tracking that a click (or an earlier prompt) stands behind: the frame must lie in a stretch
+    of mask that contains a click or prompt (SAM2 slid onto something else or grew too big there). Where there is
+    no such mask, YOLO's false detections (motion streaks, the sofa, the MGM lion) would add a "Jerry" that is not
+    there, so those detections are only returned as `unused`, to be checked by hand.
+    """
+    a, b = shot_ranges[sid]
+    dets = jm.stable_detections(boxes, (a, b), args.yolo_conf)
+    prompted = {c["frame"] for c in shot_prompts(sid)}
+    near = {f + d for f in prompted for d in range(-2, 3)}
+    visible = np.array([m.any() for m in masks])
+    backed = np.zeros(b - a, dtype=bool)
+    for k, e in jm.visible_runs(np.zeros(b - a, int), visible):
+        if any(a + k <= f <= a + e for f in prompted):
+            backed[k:e + 1] = True
+    bad, unused = [], []
+    for gi, (_, box) in sorted(dets.items()):
+        if gi in near or jm.iou(jm.mask_box(masks[gi - a]), box) >= args.yolo_iou:
+            continue
+        (bad if backed[gi - a] else unused).append(gi)
+    new = []
+    for run in runs_of(bad):
+        if len(run) < 2:
+            continue
+        for k in range(0, len(run), args.yolo_spacing):
+            gi = max(run[k:k + 3], key=lambda f: dets[f][0])  # the most confident of the first frames
+            new.append({"frame": int(gi), "box": [round(v, 1) for v in dets[gi][1]], "conf": round(dets[gi][0], 3)})
+    return new, [(r[0], r[-1]) for r in runs_of(unused) if len(r) >= 2]
+
+
+def drop_unconfirmed(sid, masks, boxes, agree=0.5):
+    """Empty the masks of stretches without a click or prompt in which YOLO agrees on under `agree` of the frames.
+    Returns the number of frames emptied."""
+    a, b = shot_ranges[sid]
+    visible = np.array([m.any() for m in masks])
+    prompted = {c["frame"] for c in shot_prompts(sid)}
+    dropped = 0
+    for k, e in jm.visible_runs(np.zeros(b - a, int), visible):
+        if any(a + k <= f <= a + e for f in prompted):
+            continue
+        hits = sum(any(cf >= 0.25 and jm.iou(jm.mask_box(masks[j]), box) >= args.yolo_iou
+                       for cf, box in boxes.get(a + j, [])) for j in range(k, e + 1))
+        if hits < agree * (e - k + 1):
+            masks[k:e + 1] = False
+            dropped += e - k + 1
+    return dropped
+
+
+if args.yolo:
+    yolo_boxes = jm.read_yolo_boxes(out / "yolo_boxes.csv")
+    if not yolo_boxes:
+        raise SystemExit(f"--yolo: no detections in {out / 'yolo_boxes.csv'}; run yolo_jerry.py detect first")
+    clicked_shots = [sid for sid in sorted(selected) if prompts.get(str(sid))]
+    for rnd in range(1, args.yolo_rounds + 1):
+        changed = []
+        for sid in clicked_shots:
+            masks = jm.shot_masks(out, sid)
+            if masks is None:
+                continue
+            new, unused = yolo_disagreements(sid, masks, yolo_boxes)
+            if unused and rnd == 1:
+                print(f"  shot {sid}: YOLO also sees 'Jerry' where the tracking has none, at frames {unused} (not "
+                      "used; check with --redo if he is really there)")
+            if new:
+                # The old mask goes first: if the run stops during the re-tracking, the next run tracks the shot
+                # (with the saved prompts) instead of keeping a mask that does not match them
+                (masks_dir / f"shot_{sid:03d}.npz").unlink()
+                yolo_prompts.setdefault(str(sid), []).extend(new)
+                save_json(yolo_prompts_path, yolo_prompts)
+                print(f"  YOLO round {rnd}: shot {sid}: {len(new)} box prompt(s) at frames "
+                      f"{[c['frame'] for c in new]}, re-tracking ...")
+                track_and_save(sid)
+                masks = jm.shot_masks(out, sid)
+            dropped = drop_unconfirmed(sid, masks, yolo_boxes)
+            if dropped:
+                save_masks(sid, masks)
+                print(f"  YOLO round {rnd}: shot {sid}: dropped {dropped} frame(s) of mask that YOLO does not confirm")
+            if new or dropped:
+                changed.append(sid)
+        print(f"YOLO round {rnd}: {len(changed)} shot(s) changed {changed}")
+        if not changed:
+            break
+    # Skipped shots are left as they are (your decision); list the ones where YOLO is sure it sees Jerry
+    hints = []
+    for sid in sorted(selected):
+        if prompts.get(str(sid), "") is None:
+            n = len(jm.stable_detections(yolo_boxes, shot_ranges[sid], args.yolo_conf))
+            if n >= 4:
+                hints.append(f"{sid} ({n} frames)")
+    if hints:
+        print("YOLO sees Jerry in these skipped shots (check them with --redo <ids>): " + ", ".join(hints))
 
 # ---------- 5. Render video + CSV ----------
 def render(shot_ids, video_path, csv_path):

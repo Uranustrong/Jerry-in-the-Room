@@ -1,0 +1,74 @@
+\section{Introduction}
+\label{sec:intro}
+
+Cinemas sell immersion: 4D theatres move the seats, blow air and spray water in time with the film.
+These effects are expensive and, more importantly, authored by hand for every film
+\cite{ghinea2014mulsemedia}.
+We ask whether a physical effect can instead be generated automatically from the video itself.
+Our effect is an actor: a mobile robot on a small stage in front of the screen that performs what the
+main character does, running when he runs, stopping when he stops, flinching when he is startled.
+
+\emph{Tom and Jerry} is a good test case.
+The cartoons have almost no dialogue and tell their story through exaggerated, readable motion, and
+Jerry, a small mouse, moves mostly across the floor, which a ground robot can copy.
+At the same time cartoons are hard for a perception pipeline: the camera pans and cuts constantly,
+the characters squash, stretch and blur, and no off-the-shelf detector knows Jerry.
+
+Turning a character's motion into a robot performance raises three questions, which structure our
+pipeline (Fig.~\ref{fig:pipeline}):
+\begin{enumerate}
+  \item \textbf{Where is Jerry in each frame?} (Task~1, Section~\ref{sec:task1}.)
+        We track him with SAM\,2 \cite{ravi2024sam2} from a few clicks per shot and check the tracking
+        with a YOLO detector \cite{ultralytics2024yolo11} trained on SAM\,2's own clean frames.
+  \item \textbf{Where is Jerry in the room, and how should the robot move there?}
+        (Task~2, Section~\ref{sec:task2}.)
+        Image positions are not room positions: the camera follows Jerry, so he often stays at the same
+        spot on screen while he runs.
+        We compensate camera pans, express positions in units of Jerry's own size, and plan a path that
+        keeps the clip's timing yet respects what a real skid-steer robot can do.
+  \item \textbf{How should the robot move to look like Jerry?} (Task~3, Section~\ref{sec:task3}.)
+        A robot that only translates looks like a cursor.
+        We add a facing layer, so the robot drives nose first the way Jerry looks, and four motion
+        events detected from Jerry's movement that are rendered as robot gestures.
+\end{enumerate}
+Everything up to here runs offline and produces a plain CSV file: the robot's pose and velocity
+25 times per second, indexed by video time.
+On stage (Section~\ref{sec:exec}), a ROS\,2 follower \cite{macenski2022ros2} tracks this plan while
+the video plays, using the video player's clock as the master clock and a ceiling camera that
+localizes an ArUco marker \cite{garrido2014aruco} on the robot to correct odometry drift.
+
+\begin{figure}[t]
+  \centering
+  \begin{tikzpicture}[
+      node distance=0.33cm,
+      box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.9cm,
+                  text width=1.5cm, fill=#1},
+      box/.default=white,
+      arr/.style={-{Stealth[length=4pt]}, thick}]
+    \node[box=orange!10] (clip) {Cartoon\\clip};
+    \node[box, right=of clip] (t1) {\textbf{Task 1}\\track Jerry};
+    \node[box, right=of t1] (t2) {\textbf{Task 2}\\stage path};
+    \node[box, right=of t2] (t3) {\textbf{Task 3}\\facing, events};
+    \node[box=orange!10, below=0.55cm of t3] (plan) {Robot plan\\(CSV, 25\,Hz)};
+    \node[box=blue!6, left=of plan] (exec) {ROS\,2\\follower};
+    \node[box=blue!6, left=of exec] (sync) {Video clock\\+ ArUco pose};
+    \node[box=orange!10, left=of sync] (robot) {Scout Mini\\on stage};
+    \draw[arr] (clip) -- (t1); \draw[arr] (t1) -- (t2); \draw[arr] (t2) -- (t3);
+    \draw[arr] (t3) -- (plan); \draw[arr] (plan) -- (exec); \draw[arr] (sync) -- (exec);
+    \draw[arr] (exec.south) |- ++(0,-0.3) -| (robot.south);
+    \node[font=\scriptsize\itshape, anchor=south west] at ([yshift=1pt]clip.north west) {offline, before the show};
+    \node[font=\scriptsize\itshape, anchor=north west] at ([yshift=-1pt]robot.south west) {online, during the show};
+  \end{tikzpicture}
+  \caption{Pipeline. Tasks 1--3 run offline and write a timed robot plan; on stage a follower only
+           tracks that plan, synchronized to the video.}
+  \label{fig:pipeline}
+\end{figure}
+
+Our contributions are:
+(i) a tracking pipeline for cartoon characters that needs about 6 clicks per shot and uses a detector
+trained on its own pseudo-labels as an independent check;
+(ii) a method that lifts a cartoon character's motion to a stage path under camera pans and cuts and
+plans it for a real skid-steer robot, verified in simulation against an imperfect robot model;
+(iii) a facing layer and a motion-event layer that make the robot expressive without changing its path;
+(iv) an evaluation of tracking and events against blind hand labels, and an audience study design that
+compares watching the cartoon with and without the robot.

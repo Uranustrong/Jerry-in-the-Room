@@ -1,17 +1,18 @@
 """
-Task 2: shared code for floor_path_center.py, floor_path_planned.py and compare_floor_paths.py.
+Task 2: shared code for floor_path_center.py, floor_path_planned.py and compare_floor_paths.py (the planning and
+the robot trajectory are in floor_robot.py).
 
 Reads only the Task 1 output (frames/, masks/, shots.json, meta.json) and turns Jerry's movement into a path for
 a Scout Mini on the stage (3 m wide x 2 m deep by default):
-  1. Features    per frame from Jerry's mask: position, size, colour, "touches the frame border"; plus the
-                 camera motion in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
-  2. Measurement tracking slips (masks on Tom or objects) are ignored; Jerry's sideways position x and
-                 distance z in Jerry sizes, his standing-still phases, and his reference velocity for scoring.
-  3. Planning    movement blocks separated by gaps, cuts and standing phases; within a block the robot copies
-                 Jerry's calmed velocity; the variants differ only in where each block starts (plan_scenes).
-  4. Robot       a simulated Scout Mini (skid steer: drives forwards or backwards and turns in place, limited
-                 speed, acceleration and turn rate) follows the planned path in real time.
-  5. Scoring     how well the robot matches Jerry and how feasible / calm its motion is.
+  1. Features    per frame from Jerry's mask: position, size, colour, "touches the frame border"; plus the camera
+                 motion in world mode. Cached in <in>/floor_variants/cache_<mode>.npz.
+  2. Measurement the Task 1 masks count as Jerry, except stretches of seconds whose colour is clearly not his
+                 (not_jerry); Jerry's sideways position x and distance z in Jerry sizes, his standing-still phases,
+                 and his reference velocity for scoring.
+  3. Planning    helpers for floor_robot.plan_scenes: movement blocks separated by gaps, cuts and standing phases,
+                 minimum-jerk moves, start points, the speed scale.
+  4. Scoring     how well the robot matches Jerry (floor_robot adds how easy it is to drive).
+  Output and video: CSV files, scores and the stage view next to the clip.
 
 Stage coordinates: X = 0..width from the audience's left to right, Y = 0..depth from the audience (Y = 0) to the
 screen (Y = depth). Jerry moving away from the camera = robot moving towards the screen. Heading 0 = facing +X,
@@ -33,7 +34,7 @@ ROBOT_WIDTH = 0.58
 ROBOT_COLOR = (80, 220, 80)
 MASK_COLOR = (255, 144, 30)  # same blue as track_full.py (BGR)
 TRAIL_COLOR = (0, 165, 255)
-CACHE_VERSION = 4
+CACHE_VERSION = 8
 
 ORB = cv2.ORB_create(nfeatures=1500)
 MATCHER = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
@@ -70,6 +71,11 @@ def gaussian_smooth(values, sigma):
     return np.convolve(np.pad(values, r, mode="edge"), kernel, mode="valid")
 
 
+def wrap(a):
+    """Angle(s) wrapped to [-pi, pi)."""
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
 def runs(indices):
     """Split sorted frame indices into runs of consecutive frames."""
     if not indices:
@@ -89,7 +95,9 @@ def estimate_shift(g0, g1, m0, m1):
     """
     Background shift (dx, dy) in pixels from grey frame g0 to g1, ignoring Jerry's pixels (masks m0, m1).
     A camera pan to the right moves the background to the left, i.e. dx < 0.
-    Returns (dx, dy, method) with method "orb", "phase" or "none".
+    Returns (dx, dy, method, alternatives) with method "orb", "phase" or "none"; alternatives are the dx of up to two
+    further rigid motions in the matches (e.g. the background when the strongest motion is a character the camera
+    follows), used by pan_inertia.
     """
     kernel = np.ones((15, 15), np.uint8)
     allow0 = np.where(cv2.dilate(m0.astype(np.uint8), kernel) > 0, 0, 255).astype(np.uint8)
@@ -101,10 +109,17 @@ def estimate_shift(g0, g1, m0, m1):
         if len(matches) >= 10:
             p0 = np.float32([kp0[m.queryIdx].pt for m in matches])
             p1 = np.float32([kp1[m.trainIdx].pt for m in matches])
-            _, inliers = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
-            if inliers is not None and inliers.sum() >= 10:
-                d = (p1 - p0)[inliers.ravel() == 1]
-                return float(np.median(d[:, 0])), float(np.median(d[:, 1])), "orb"
+            found = []
+            while len(p0) >= 10 and len(found) < 3:
+                _, inliers = cv2.estimateAffinePartial2D(p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0)
+                if inliers is None or inliers.sum() < 10:
+                    break
+                keep = inliers.ravel() == 1
+                d = (p1 - p0)[keep]
+                found.append((float(np.median(d[:, 0])), float(np.median(d[:, 1]))))
+                p0, p1 = p0[~keep], p1[~keep]
+            if found:
+                return found[0][0], found[0][1], "orb", [f[0] for f in found[1:]]
     # Flat cartoon backgrounds can have too few features: fall back to phase correlation,
     # with Jerry painted over in the background's mean grey value
     f0, f1 = g0.astype(np.float32), g1.astype(np.float32)
@@ -114,8 +129,53 @@ def estimate_shift(g0, g1, m0, m1):
     window = cv2.createHanningWindow((g0.shape[1], g0.shape[0]), cv2.CV_32F)
     (dx, dy), response = cv2.phaseCorrelate(f0, f1, window)
     if response > 0.1:
-        return float(dx), float(dy), "phase"
-    return 0.0, 0.0, "none"
+        return float(dx), float(dy), "phase", []
+    return 0.0, 0.0, "none", []
+
+
+def pan_inertia(dx, alts, masks, min_pan=15 / 640, tol=12 / 640, follow=0.6, recent=2):
+    """
+    Keep a camera pan going where the feature matching loses it. When the camera follows Jerry, the things he pushes
+    or carries (and a character next to him) also stand still on screen, and the matching sometimes takes them for
+    the background: the pan then seems to stop dead or reverse, while the real background is still found as a
+    weaker motion (an alternative of estimate_shift). After a steady pan (two frames of at least `min_pan` px per
+    frame, within `tol` px of each other), a shift that suddenly drops (more than `tol` px slower) or reverses is
+    replaced by the pan while Jerry stays visible and barely moves on screen (less than `follow` of his size per
+    frame) and the pan is still seen as an alternative in this frame or the last `recent` frames (then that
+    alternative is used where there is one); otherwise the pan has really ended. dx: background shift per frame,
+    alts: the alternatives per frame (shot-local). min_pan and tol are shares of the frame width (15 and 12 px at
+    640 px), so they hold for any resolution.
+    """
+    n = len(dx)
+    width = masks.shape[2]
+    min_pan, tol = min_pan * width, tol * width
+    vis = np.array([m.any() for m in masks])
+    cx, size = np.full(n, np.nan), np.full(n, np.nan)
+    for k in np.flatnonzero(vis):
+        xs = np.nonzero(masks[k])[1]
+        cx[k], size[k] = xs.mean(), np.sqrt(len(xs))
+    out = dx.copy()
+    pan, last_seen = None, -1
+    for k in range(2, n):
+        steady = abs(out[k - 1]) >= min_pan and abs(out[k - 2]) >= min_pan and abs(out[k - 1] - out[k - 2]) <= tol
+        if pan is None and steady:
+            pan, last_seen = out[k - 1], k - 1
+        if pan is None:
+            continue
+        # only a sudden drop or reversal is suspicious; a pan that speeds up or eases a little is measured
+        if np.sign(out[k]) == np.sign(pan) and abs(out[k]) >= abs(pan) - tol:
+            pan, last_seen = out[k], k  # the measurement still sees the pan
+            continue
+        follows = vis[k] and vis[k - 1] and abs(cx[k] - cx[k - 1]) < follow * size[k]
+        near = [a for a in alts[k] if abs(a - pan) <= tol]
+        if near:
+            last_seen = k
+        if follows and k - last_seen <= recent:
+            out[k] = near[0] if near else pan
+            pan = out[k]
+        else:
+            pan = None
+    return out
 
 
 def estimate_camera(grey, a, b, masks=None):
@@ -126,13 +186,14 @@ def estimate_camera(grey, a, b, masks=None):
     n = b - a
     dx, dy = np.zeros(n), np.zeros(n)
     ok = np.ones(n, dtype=bool)
+    alts = [[] for _ in range(n)]
     prev = grey(a)
     empty = np.zeros(prev.shape, dtype=bool)
     for k in range(1, n):
         cur = grey(a + k)
         m0 = masks[k - 1] if masks is not None else empty
         m1 = masks[k] if masks is not None else empty
-        dx[k], dy[k], how = estimate_shift(prev, cur, m0, m1)
+        dx[k], dy[k], how, alts[k] = estimate_shift(prev, cur, m0, m1)
         ok[k] = how != "none"
         prev = cur
     # Fast pans with motion blur make single frames fail: fill them from the neighbouring shifts
@@ -142,6 +203,8 @@ def estimate_camera(grey, a, b, masks=None):
         bad = np.flatnonzero(~ok)
         dx[bad] = np.interp(bad, good, dx[good])
         dy[bad] = np.interp(bad, good, dy[good])
+    if masks is not None:
+        dx = pan_inertia(dx, alts, masks)
     # Cartoon pans are almost always horizontal; isolated vertical jumps are mismatches
     # (often a large moving character), so keep only vertical motion that persists over several frames
     dy = median_filter(dy, 5)
@@ -163,13 +226,14 @@ def add_common_args(p):
     p.add_argument("--stage-width", type=float, default=3.0, help="stage width in metres (left to right)")
     p.add_argument("--stage-depth", type=float, default=2.0, help="stage depth in metres (audience to screen)")
     p.add_argument("--safety", type=float, default=0.05, help="extra distance from the stage edge in metres")
+    p.add_argument("--edge-margin", type=float, default=None,
+                   help="keep only the robot's centre this far (m) inside the stage edge and let its body reach over "
+                        "it (default: the whole body stays on the stage, with --safety)")
     p.add_argument("--v-max", type=float, default=1.0, help="robot speed limit in m/s")
     p.add_argument("--a-max", type=float, default=1.0, help="robot acceleration limit in m/s^2")
     p.add_argument("--w-max", type=float, default=2.0, help="robot turn-rate limit in rad/s")
     p.add_argument("--alpha-max", type=float, default=4.0, help="robot angular acceleration limit in rad/s^2")
     p.add_argument("--depth-scale", type=float, default=0.5, help="scale of depth changes (1 = as measured)")
-    p.add_argument("--no-slip-filter", dest="slip_filter", action="store_false",
-                   help="use every Task 1 mask, even those that look like Tom or an object instead of Jerry")
     p.add_argument("--anchor", default="lower", choices=["lower", "centroid"],
                    help="point used for Jerry's sideways position: centre of his lower body (steady while he "
                         "gestures, default) or of the whole mask")
@@ -190,8 +254,6 @@ def add_common_args(p):
                    help="seconds kept free at the end of a gap for the robot to turn back parallel to the screen")
     p.add_argument("--reposition", type=float, default=0.8,
                    help="share of the speed and acceleration limits used for moves while Jerry is out of view")
-    p.add_argument("--max-angle", type=float, default=25.0,
-                   help="largest diagonal (degrees off the left/right axis) used to realise depth changes")
     p.add_argument("--fill", type=float, default=1.3, help="share of the speed limit used by fast movements")
     p.add_argument("--k-max", type=float, default=0.2, help="largest scale in metres per Jerry size")
     p.add_argument("--q-x", type=float, default=30.0,
@@ -215,9 +277,12 @@ def stage_centre(args):
 def workspace(args):
     """
     Area the robot's centre may use, as (lo, hi) arrays of (x, y): the stage minus half the robot's diagonal
-    and a safety margin on every side.
+    and a safety margin on every side, or minus --edge-margin if only the centre has to stay on the stage.
     """
-    margin = np.hypot(ROBOT_LENGTH, ROBOT_WIDTH) / 2 + args.safety
+    if getattr(args, "edge_margin", None) is not None:
+        margin = args.edge_margin
+    else:
+        margin = np.hypot(ROBOT_LENGTH, ROBOT_WIDTH) / 2 + args.safety
     return np.array([margin, margin]), stage_size(args) - margin
 
 
@@ -274,7 +339,7 @@ def load_features(inp, mode):
                 feat["size"][i] = np.sqrt(len(xs))
                 feat["edge"][i] = m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any()
                 feat["visible"][i] = True
-                # Median colour of the masked pixels (CIE Lab), to spot masks that are not Jerry
+                # Median colour of the masked pixels (CIE Lab), to spot long stretches that are not Jerry
                 lab = cv2.cvtColor(cv2.imread(str(inp / "frames" / frame_names[i])), cv2.COLOR_BGR2LAB)
                 feat["lab_l"][i], feat["lab_a"][i], feat["lab_b"][i] = np.median(lab[m], axis=0)
         if mode == "world":
@@ -290,72 +355,41 @@ def load_features(inp, mode):
 
 # ---------- 2. Robust measurement ----------
 
-def color_slips(feat, chroma_low=0.7, chroma_high=1.55, dark=0.45, min_size=28):
+def not_jerry(feat, min_s=2.0, gap=1, chroma_low=0.7, chroma_high=1.55, dark=0.45, min_size=28):
     """
-    Masks whose colour does not look like Jerry. Jerry is a saturated orange-brown; the typical slips (Tom,
-    his ears, table legs) are much greyer (lower chroma) or much darker. Scene lighting mostly changes the
-    lightness, so lightness alone only counts when it is very low. References are the clip-wide medians,
-    which are dominated by correct frames. Tiny masks (below `min_size` px, e.g. Jerry far away in a shadow)
-    are not judged: a colour over a few hundred pixels is unreliable.
+    Frames whose Task 1 mask is clearly not Jerry: the mask's colour is far from Jerry's usual orange-brown (much
+    greyer, much more saturated or much darker than the clip-wide median, which is dominated by correct frames) for
+    at least `min_s` seconds in a row within a shot (gaps of up to `gap` frames bridged). Short colour deviations
+    (motion blur, Jerry small, in a shadow or behind something) are normal and do not count; a mask that stays on
+    something else for seconds (e.g. Tom's ears) does. Tiny masks (under `min_size` px) are not judged.
     """
     vis = feat["visible"]
-    a, b = feat["lab_a"] - 128, feat["lab_b"] - 128
-    chroma = np.hypot(a, b)
-    ref_c = np.median(chroma[vis])
-    ref_l = np.median(feat["lab_l"][vis])
+    out = np.zeros(len(vis), dtype=bool)
+    if vis.sum() < 10:
+        return out
+    chroma = np.hypot(feat["lab_a"] - 128, feat["lab_b"] - 128)
+    ref_c, ref_l = np.median(chroma[vis]), np.median(feat["lab_l"][vis])
     with np.errstate(invalid="ignore"):
         off = (chroma < chroma_low * ref_c) | (chroma > chroma_high * ref_c) | (feat["lab_l"] < dark * ref_l)
-        off &= feat["size"] >= min_size
-    return vis & off
+    off &= vis & (feat["size"] >= min_size)
+    min_len = int(round(min_s * float(feat["meta"]["fps"])))
+    stretch = []
+    for i in np.flatnonzero(off):
+        if stretch and (i - stretch[-1] > gap + 1 or feat["shot"][i] != feat["shot"][stretch[-1]]):
+            if stretch[-1] - stretch[0] + 1 >= min_len:
+                out[stretch[0]:stretch[-1] + 1] = True
+            stretch = []
+        stretch.append(i)
+    if stretch and stretch[-1] - stretch[0] + 1 >= min_len:
+        out[stretch[0]:stretch[-1] + 1] = True
+    return out & vis
 
-
-def detect_slips(feat, jump_sizes=3.0, size_jump=2.5):
-    """
-    Frames where Task 1's mask is probably not Jerry (it slipped onto Tom or an object). Task 1 is not changed;
-    these frames are simply treated as "Jerry not visible". Two cues:
-      colour    the mask is much greyer, much more saturated or much darker than Jerry usually is (color_slips)
-      teleport  the mask jumps by more than `jump_sizes` Jerry sizes per frame or changes its size by more than
-                `size_jump` x between two frames; the piece of the run after such a jump is discarded when
-                its typical size is off by more than `size_jump` x from the rest of the shot or a third of it
-                has the wrong colour (Jerry does change size, so only extreme changes count)
-    Returns a bool array over all frames.
-    """
-    n = len(feat["time_s"])
-    slip = np.zeros(n, dtype=bool)
-    vis = feat["visible"]
-    if vis.sum() < 10:
-        return slip
-    wrong_color = color_slips(feat)
-    slip |= wrong_color
-    for a, b in feat["shots"]:
-        frames = [i for i in range(a, b) if vis[i]]
-        good = [i for i in frames if not wrong_color[i]]
-        if len(frames) < 3 or not good:
-            continue
-        shot_size = np.median(feat["size"][good])
-        world_u = feat["u"] + feat["cam_x"]
-        world_v = feat["v"] + feat["cam_y"]
-        pieces = [[frames[0]]]
-        for p_, i in zip(frames[:-1], frames[1:]):
-            s0, s1 = feat["size"][p_], feat["size"][i]
-            jump = np.hypot(world_u[i] - world_u[p_], world_v[i] - world_v[p_]) / min(s0, s1)
-            if jump > jump_sizes * (i - p_) or max(s0, s1) / min(s0, s1) > size_jump:
-                pieces.append([i])
-            else:
-                pieces[-1].append(i)
-        if len(pieces) == 1:
-            continue
-        for piece in pieces:
-            size_off = max(np.median(feat["size"][piece]) / shot_size, shot_size / np.median(feat["size"][piece]))
-            if size_off > size_jump or wrong_color[piece].mean() > 0.33:
-                slip[piece] = True
-    return slip
 
 def robust_log_size(log_size, frames, edge, fps, outlier_ratio):
     """
     Clean Jerry's (log) mask size over the visible frames of one shot: sizes of masks touching the frame border
     are unreliable (Jerry partly outside), and sizes off by more than `outlier_ratio` from the local median
-    (occlusion, squash, objects in his hands, tracking slips) are replaced by that median.
+    (occlusion, squash, objects in his hands) are replaced by that median.
     """
     good = ~edge
     if good.sum() >= 2:
@@ -375,7 +409,8 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
       x_meas  lateral position: starts at the screen position, then integrated from (du + camera pan) / size
       z_meas  distance to the camera: focal / cleaned size (depth-scale is NOT applied here)
       vx_ref  Jerry's sideways velocity in Jerry sizes per second, lightly smoothed; the reference for scoring
-      slip    frames ignored as tracking slips; still: frames where Jerry stands still
+      still   frames where Jerry stands still
+      ignored frames whose mask is clearly not Jerry (not_jerry); they count as Jerry not visible
     Each shot starts again from Jerry's screen position.
     """
     n = len(feat["time_s"])
@@ -383,8 +418,8 @@ def measure(feat, args, outlier_ratio=1.35, smooth_s=0.1, ref_smooth_s=0.25):
     h, w = feat["hw"]
     focal = args.focal or w
     out = {k: np.full(n, np.nan) for k in ("x_meas", "z_meas", "vx_ref")}
-    out["slip"] = detect_slips(feat) if getattr(args, "slip_filter", True) else np.zeros(n, dtype=bool)
-    usable = feat["visible"] & ~out["slip"]
+    out["ignored"] = not_jerry(feat)
+    usable = feat["visible"] & ~out["ignored"]
     anchor = feat["u_low"] if getattr(args, "anchor", "lower") == "lower" else feat["u"]
     cam_x = camera_deadband(feat)
     for sid, (a, b) in enumerate(feat["shots"]):
@@ -561,7 +596,7 @@ def zero_lag_rate_limit(values, max_step):
     return (fwd + bwd) / 2
 
 
-# ---------- 3. Scene planning (shared by the center and planned variants) ----------
+# ---------- 3. Planning helpers (used by floor_robot.plan_scenes) ----------
 
 def min_jerk(s):
     """Minimum-jerk position profile on [0, 1]: zero speed and acceleration at both ends."""
@@ -642,85 +677,6 @@ def soft_limit(u, half_range):
     return half_range * np.tanh(u / half_range)
 
 
-def plan_scenes(feat, meas, win, args, strategy, start_rule):
-    """
-    Reference path on the stage for the center and planned variants; the two differ only in where each movement
-    block starts. Shared by both:
-      - blocks: a new block starts after a gap (Jerry not visible for at least --min-gap seconds), at every cut,
-        and after a standing phase of at least --min-standing seconds
-      - motion: within a block the robot copies Jerry's calmed Kalman velocity (no lag, acceleration limited,
-        depth only as a diagonal of the sideways motion, no drift): it stands still when he stands still
-      - ramps: if Jerry is already moving at a block's edge, the block borrows a ramp margin (at most a third of
-        the gap next to it) so the robot can already be moving when he runs into view and brake after he leaves
-    `start_rule(kind, prev, box_lo, box_hi, j0, window, ctx)` returns (target, move_time) for the block, where
-    kind is "gap", "still" or "cut" and the box is where the block's whole motion fits. With strategy "planned",
-    a block that needs more room than the stage has is scaled down and positions are clipped to the workspace;
-    with "centre", blocks are not scaled and the whole path is squeezed into the workspace with a soft limit
-    around the centre (the robot slows down near a wall instead of stopping dead).
-    Returns (X, Y, k, counts).
-    """
-    s = smooth_measurements(feat, meas, args)
-    fps = float(feat["meta"]["fps"])
-    dt = 1.0 / fps
-    t_win = feat["time_s"][win]
-    vx = s["vx"][win]
-    vz = s["vz"][win]
-    active = np.isfinite(vx)
-    k = speed_scale(np.nan_to_num(vx), np.zeros(len(win)), args.v_max, fill=args.fill, k_max=args.k_max)
-    lo, hi = workspace(args)
-    room = hi - lo
-    centre = stage_centre(args)
-    tan_max = np.tan(np.radians(args.max_angle))
-    v_lim = 0.9 * args.v_max
-    max_step = 0.8 * args.a_max * dt
-    ramp = int(np.ceil(v_lim / (0.8 * args.a_max) * fps))
-    X, Y = np.full(len(win), np.nan), np.full(len(win), np.nan)
-    blocks = plan_blocks(active, meas["still"][win], feat["shot"][win], int(round(args.min_gap * fps)),
-                         int(round(args.min_standing * fps)))
-    counts = {"gap": [0, 0], "still": [0, 0], "cut": [0, 0], "scaled": 0, "blocks": len(blocks)}
-    ctx = {"lo": lo, "hi": hi, "room": room, "centre": centre, "feat": feat, "win": win}
-    prev = centre.copy()
-    prev_j, prev_t = -1, t_win[0]
-    for n_b, (j0, j1, kind) in enumerate(blocks):
-        free_before = j0 - prev_j - 1
-        free_after = (blocks[n_b + 1][0] if n_b + 1 < len(blocks) else len(win)) - j1 - 1
-        pad0 = min(ramp, free_before // 3) if abs(k * np.nan_to_num(vx[j0])) > 0.05 else 0
-        pad1 = min(ramp, free_after // 3) if abs(k * np.nan_to_num(vx[j1])) > 0.05 else 0
-        a0, a1 = j0 - pad0, j1 + pad1
-        VX = zero_lag_rate_limit(np.clip(k * np.nan_to_num(vx[a0:a1 + 1]), -v_lim, v_lim), max_step)
-        VY = zero_lag_rate_limit(np.clip(k * np.nan_to_num(vz[a0:a1 + 1]), -v_lim, v_lim), max_step)
-        VY = np.clip(VY, -tan_max * np.abs(VX), tan_max * np.abs(VX))
-        path = np.column_stack([np.concatenate([[0.0], np.cumsum(VX[:-1]) * dt]),
-                                np.concatenate([[0.0], np.cumsum(VY[:-1]) * dt])])
-        if strategy == "planned":
-            scale = min(1.0, *(room / np.maximum(np.ptp(path, axis=0), 1e-9)))
-            if scale < 1.0:
-                counts["scaled"] += 1
-                path *= scale
-        box_lo = lo - path.min(axis=0)
-        box_hi = hi - path.max(axis=0)
-        window = t_win[a0] - prev_t
-        counts[kind][0] += 1
-        target, move_time = start_rule(kind, prev, box_lo, box_hi, j0, window, ctx)
-        if np.hypot(*(target - prev)) > 1e-3:
-            counts[kind][1] += 1
-        for j in range(prev_j + 1, a0):
-            f = min_jerk((t_win[j] - prev_t) / max(move_time, 1e-9))
-            X[j], Y[j] = prev + (target - prev) * f
-        block_xy = target + path
-        if strategy == "planned":
-            block_xy = np.clip(block_xy, lo, hi)
-        X[a0:a1 + 1], Y[a0:a1 + 1] = block_xy[:, 0], block_xy[:, 1]
-        prev = block_xy[-1]
-        prev_j, prev_t = a1, t_win[a1]
-    X[prev_j + 1:], Y[prev_j + 1:] = prev[0], prev[1]
-    if strategy == "centre":
-        half = room / 2
-        X = centre[0] + soft_limit(X - centre[0], half[0])
-        Y = centre[1] + soft_limit(Y - centre[1], half[1])
-    return X, Y, k, counts
-
-
 def window_frames(feat, args):
     """Frame indices inside --start/--end (whole clip by default)."""
     t = feat["time_s"]
@@ -742,68 +698,7 @@ def speed_scale(vx, vz, v_max, fill=0.8, k_max=0.12):
     return float(min(k_max, fill * v_max / np.percentile(speed, 95)))
 
 
-# ---------- 4. Simulated Scout Mini ----------
-
-def wrap(a):
-    return (a + np.pi) % (2 * np.pi) - np.pi
-
-
-def simulate_robot(t_ref, X_ref, Y_ref, args, dt=0.02, kp=2.5, k_theta=5.0, switch_margin=0.35,
-                   deadband=0.02, slow=0.1, full_turn_speed=0.15):
-    """
-    A skid-steer robot following the time-indexed reference (feed-forward velocity + position feedback).
-    It drives forwards or backwards, whichever needs less turning (with hysteresis), turns in place when it
-    points far off, and respects the speed, acceleration, turn-rate and angular acceleration limits.
-    Like a real controller it ignores position errors below `deadband` metres, does not turn for corrections
-    slower than `slow` m/s (it only moves along its heading then), and turns less at low speed.
-    Returns a dict of arrays at the simulation times.
-    """
-    t = np.arange(t_ref[0], t_ref[-1] + 1e-9, dt)
-    rx = np.interp(t, t_ref, X_ref)
-    ry = np.interp(t, t_ref, Y_ref)
-    vx_ff = np.gradient(rx, t)
-    vy_ff = np.gradient(ry, t)
-    n = len(t)
-    px, py, th = np.empty(n), np.empty(n), np.empty(n)
-    v_out, w_out = np.zeros(n), np.zeros(n)
-    px[0], py[0], th[0] = rx[0], ry[0], 0.0
-    v = w = 0.0
-    direction = 1.0
-    for k in range(1, n):
-        ex, ey = rx[k - 1] - px[k - 1], ry[k - 1] - py[k - 1]
-        e = np.hypot(ex, ey)
-        if e > 0:
-            shrink = max(0.0, e - deadband) / e
-            ex, ey = ex * shrink, ey * shrink
-        dx = vx_ff[k - 1] + kp * ex
-        dy = vy_ff[k - 1] + kp * ey
-        speed = np.hypot(dx, dy)
-        if speed < slow:
-            # Small correction: move along the current heading only, no turning
-            v_cmd = dx * np.cos(th[k - 1]) + dy * np.sin(th[k - 1])
-            w_cmd = 0.0
-        else:
-            ang = np.arctan2(dy, dx)
-            err_f = wrap(ang - th[k - 1])
-            err_b = wrap(ang + np.pi - th[k - 1])
-            err_cur = err_f if direction > 0 else err_b
-            err_other = err_b if direction > 0 else err_f
-            if abs(err_other) + switch_margin < abs(err_cur):
-                direction = -direction
-                err_cur = err_other
-            w_cmd = np.clip(k_theta * err_cur, -args.w_max, args.w_max) * min(1.0, speed / full_turn_speed)
-            align = np.cos(err_cur) if abs(err_cur) < np.radians(70) else 0.0
-            v_cmd = direction * min(speed * align, args.v_max)
-        v += np.clip(v_cmd - v, -args.a_max * dt, args.a_max * dt)
-        w += np.clip(w_cmd - w, -args.alpha_max * dt, args.alpha_max * dt)
-        th[k] = wrap(th[k - 1] + w * dt)
-        px[k] = px[k - 1] + v * np.cos(th[k - 1]) * dt
-        py[k] = py[k - 1] + v * np.sin(th[k - 1]) * dt
-        v_out[k], w_out[k] = v, w
-    return {"t": t, "x": px, "y": py, "theta": th, "v": v_out, "w": w_out, "ref_x": rx, "ref_y": ry}
-
-
-# ---------- 5. Scoring ----------
+# ---------- 4. Scoring ----------
 
 def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
     """Scores for one variant over the window frames."""
@@ -834,13 +729,7 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
         if np.isfinite(c) and c > best_c:
             best_lag, best_c = lag, c
     lo, hi = workspace(args)
-    outside = ((sim["x"] < lo[0] - 0.02) | (sim["x"] > hi[0] + 0.02) |
-               (sim["y"] < lo[1] - 0.02) | (sim["y"] > hi[1] + 0.02))
     rotating = (np.abs(sim["v"]) < 0.05) & (np.abs(sim["w"]) > 0.3)
-    s = np.sign(np.where(np.abs(rob_vx) > 0.05, rob_vx, 0.0))
-    s = s[s != 0]
-    reversals = int(np.sum(s[1:] != s[:-1])) if len(s) > 1 else 0
-    duration = t_win[-1] - t_win[0]
     # Robot speed while Jerry barely moves (independent of the standing-still detection)
     jerry_still = valid & (np.abs(vx_ref) < 0.5)
     still_speed = float(np.mean(np.abs(rob_vx[jerry_still])) * 100) if jerry_still.any() else float("nan")
@@ -854,9 +743,7 @@ def evaluate(feat, meas, win, ref_X, ref_Y, sim, args, move_threshold=1.0):
         "lag_s": round(best_lag / feat["meta"]["fps"], 3),
         "robot_speed_jerry_still_cms": round(still_speed, 1),
         "robot_max_speed_ms": round(float(np.max(np.abs(sim["v"]))), 2),
-        "lateral_reversals_per_min": round(reversals / max(duration, 1e-6) * 60, 1),
         "turning_in_place_pct": round(float(rotating.mean() * 100), 1),
-        "outside_workspace_pct": round(float(outside.mean() * 100), 2),
         "stage_width_used_pct": round(width_used, 1),
         "at_side_wall_pct": round(at_wall, 1),
     }
@@ -868,7 +755,6 @@ SCORE_HELP = {
     "lateral_velocity_corr": "correlation of Jerry's and the robot's sideways velocity (1 = perfect)",
     "lag_s": "delay of the robot behind Jerry (0 = in sync)",
     "robot_speed_jerry_still_cms": "average sideways speed of the robot while Jerry barely moves (lower = calmer)",
-    "lateral_reversals_per_min": "left/right direction changes of the robot per minute (lower = calmer)",
     "turning_in_place_pct": "time the robot spends turning on the spot",
     "stage_width_used_pct": "share of the usable stage width the robot visits (higher = more of the stage used)",
     "at_side_wall_pct": "time the robot spends within 10 cm of a side limit (lower = more room to move)",
@@ -919,7 +805,7 @@ class StageView:
     def px(self, x, y):
         return (int(round(self.ox + x * self.scale)), int(round(self.size - self.oy - y * self.scale)))
 
-    def draw(self, title, t_now, t_win, ref_X, ref_Y, j, sim, trail_s):
+    def draw(self, title, t_now, t_win, ref_X, ref_Y, j, sim, trail_s, show_size=True):
         s = self.size
         img = np.full((s, s, 3), 30, np.uint8)
         font = cv2.FONT_HERSHEY_SIMPLEX
@@ -935,8 +821,9 @@ class StageView:
         cv2.putText(img, "screen", (s // 2 - int(30 * fs * 2), top - 8), font, fs * 1.2, (170, 170, 170), 1)
         cv2.putText(img, "audience", (s // 2 - int(38 * fs * 2), bottom + int(24 * fs * 2)), font,
                     fs * 1.2, (170, 170, 170), 1)
-        cv2.putText(img, f"{self.width:g} x {self.depth:g} m", (s - int(150 * fs * 2), int(22 * fs * 2)), font,
-                    fs * 1.1, (150, 150, 150), 1)
+        if show_size:
+            cv2.putText(img, f"{self.width:g} x {self.depth:g} m", (s - int(150 * fs * 2), int(22 * fs * 2)), font,
+                        fs * 1.1, (150, 150, 150), 1)
         cv2.putText(img, title, (8, int(22 * fs * 2)), font, fs * 1.3, (235, 235, 235), 1)
         # Reference (orange) and robot (green) trails
         lo_t = t_now - trail_s
@@ -968,10 +855,10 @@ class StageView:
         return img
 
 
-def clip_frame(inp, feat, i, masks_cache, slip=False, still=False):
+def clip_frame(inp, feat, i, masks_cache, still=False, ignored=False):
     """
-    Frame i with Jerry's mask (red with a label if the mask was discarded as a tracking slip), shot, time and
-    a "standing still" label while Jerry counts as standing.
+    Frame i with Jerry's mask (red with a label if it is ignored as not Jerry), shot, time and a "standing still"
+    label while Jerry counts as standing.
     """
     inp = Path(inp)
     sid = int(feat["shot"][i])
@@ -983,14 +870,14 @@ def clip_frame(inp, feat, i, masks_cache, slip=False, still=False):
     a = feat["shots"][sid][0]
     if masks is not None and masks[i - a].any():
         overlay = frame.copy()
-        overlay[masks[i - a]] = (40, 40, 230) if slip else MASK_COLOR
+        overlay[masks[i - a]] = (40, 40, 230) if ignored else MASK_COLOR
         frame = cv2.addWeighted(overlay, 0.5, frame, 0.5, 0)
-        if slip:
-            cv2.putText(frame, "ignored: probably not Jerry", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
+        if ignored:
+            cv2.putText(frame, "ignored: not Jerry", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 40, 230), 2)
     h, w = frame.shape[:2]
     cv2.putText(frame, f"shot {sid}  t={feat['time_s'][i]:.1f}s", (8, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                 (255, 255, 255), 1)
-    if still and not slip:
+    if still:
         cv2.putText(frame, "standing still", (w - 150, h - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (120, 230, 120), 2)
     return frame
 
@@ -1011,35 +898,7 @@ def render_variant_video(path, inp, feat, meas, win, result, sim, title, args):
     masks_cache = {}
     for j, i in enumerate(win):
         panel = view.draw(title, t_win[j], t_win, result["X"], result["Y"], j, sim, args.trail)
-        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["slip"][i]), bool(meas["still"][i]))
+        frame = clip_frame(inp, feat, i, masks_cache, bool(meas["still"][i]), bool(meas["ignored"][i]))
         ff.stdin.write(np.hstack([frame, panel]).tobytes())
     ff.stdin.close()
     assert ff.wait() == 0, "ffmpeg encoding failed"
-
-
-# ---------- Running one variant ----------
-
-def run_variant(name, title, compute, args):
-    """Load, compute the variant's reference, simulate the robot, score and write everything."""
-    inp = Path(args.inp)
-    feat = load_features(inp, args.mode)
-    meas = measure(feat, args)
-    win = window_frames(feat, args)
-    if len(win) < 2:
-        raise SystemExit("No frames in the selected time range")
-    n_slip = int((meas["slip"][win] & feat["visible"][win]).sum())
-    n_vis = int(feat["visible"][win].sum())
-    print(f"Tracking slips ignored: {n_slip} of {n_vis} frames with a mask")
-    result = compute(feat, meas, win, args)
-    sim = simulate_robot(feat["time_s"][win], result["X"], result["Y"], args)
-    scores = evaluate(feat, meas, win, result["X"], result["Y"], sim, args)
-    out_dir = inp / "floor_variants" / name
-    write_outputs(out_dir, name, feat, meas, win, result, sim, scores, args)
-    print_scores(name, scores)
-    if not args.no_video:
-        video = out_dir / f"floor_{args.mode}.mp4"
-        print("Rendering video ...")
-        render_variant_video(video, inp, feat, meas, win, result, sim, title, args)
-        print(f"Wrote {video}")
-    print(f"Outputs in {out_dir}")
-    return feat, meas, win, result, sim, scores
