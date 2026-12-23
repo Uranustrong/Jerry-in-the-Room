@@ -23,21 +23,16 @@ Jerry appears in 27 shots; the other 21 show only Tom, other characters or title
 \end{itemize}
 
 \subsection{Plan settings}
-The plan handed to the robot uses the \emph{planned} start rule with the facing layer and all four
-events, $v_{\max} = 1.5$\,m/s, $a_{\max} = 1.5$\,m/s$^2$ and $\omega_{\max} = 2$\,rad/s, and keeps the
+The plan handed to the robot includes facing and all four events.
+It uses $v_{\max} = 1.5$\,m/s, $a_{\max} = 1.5$\,m/s$^2$ and $\omega_{\max} = 2$\,rad/s, and keeps the
 robot's centre 0.15\,m plus a drift margin of 0.15\,m from the stage edge (the body may reach over the
-edge by up to about 12\,cm while turned).
+edge by up to about 14\,cm while turned).
 
 \subsection{Evaluations}
 \begin{enumerate}
-  \item \textbf{Tracking against hand labels.} 250 frames drawn at random from 43 of the 48 shots, with
-        clicked frames excluded, labeled by hand with a box around Jerry (or ``not visible'') without
-        seeing our output. We report how often Jerry is found and the box IoU \cite{everingham2010voc}.
-  \item \textbf{YOLO check.} SAM\,2 alone versus SAM\,2 with the repair: glitches as defined in
-        Section~\ref{sec:task1}, and the validation precision, recall and mAP of the detector.
-  \item \textbf{Plan quality.} For both start rules, with and without Task 3: how well the robot follows
-        Jerry (same lateral direction, correlation of lateral velocities, lag) and how drivable the plan
-        is (jerk, crawling, turning, clearance and the 20-run execution check).
+  \item \textbf{Tracking against hand labels.} A stratified random sample of 250 frames (220 from the
+        shots with Jerry, 30 from the others), with clicked frames excluded, labeled by hand with a box around
+        Jerry (or ``not visible'') without seeing our output. We report how often Jerry is found and the box IoU \cite{everingham2010voc}.
   \item \textbf{Event detection.} Blind hand labels of the whole video, followed by adjudication of all
         disagreements (Section~\ref{sec:eval-events}).
   \item \textbf{Synchronization on the real robot.} A recording of a 7-minute run shows the clip

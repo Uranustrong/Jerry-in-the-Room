@@ -12,9 +12,9 @@ chooses its turns for the whole clip.
 The robot is therefore never late because of the pipeline, only because of the hardware.
 
 \emph{Plan for the real robot, not the ideal one.}
-Avoiding crawling speeds and unnecessary turning, keeping a drift margin and checking every plan against
-an imperfect robot model let us find problems before the robot did, and pointed early to the one sensor
-we could not do without, an external heading.
+Wheels slip in turns and motors stall at low speeds, so the plan avoids unnecessary turning and crawling and
+keeps a margin to the stage edge.
+Turning the robot around still needs something odometry cannot provide, an external heading.
 
 \emph{Be careful where a mistake is visible.}
 The YOLO check deletes a mask only where no click supports it, and the startle rule is strict: a false
@@ -25,8 +25,7 @@ disagree on what counts as an event far more than the detector and its rules do.
 \textbf{Limitations.}
 All results are on a single cartoon, and the event thresholds were tuned on it.
 Depth from size is coarse, so depth motion is scaled down.
-The tracking evaluation uses one labeler and covers 96 frames with Jerry, and the detector's
-validation is measured against SAM\,2 pseudo-labels.
+The tracking evaluation uses one labeler and covers 96 frames with Jerry.
 The robot has three degrees of freedom: it can show where Jerry goes, his rhythm and a few gestures, but
 not jumps, falls or what he holds.
 
@@ -39,6 +38,5 @@ second robot for Tom, are natural next steps.
 
 \section*{Code and Video}
 Source code: \url{https://github.com/Uranustrong/Jerry-in-the-Room}
-\todo{make the repository public or add the TAs, and merge \texttt{feature/scout-mini-tracking} into
-\texttt{main}}.\\
+\todo{make the repository public or add the TAs}.\\
 Demo video (Team9\_Jerry\_in\_the\_Room.mp4): \todo{YouTube or Google Drive link}.

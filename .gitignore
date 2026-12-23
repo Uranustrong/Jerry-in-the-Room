@@ -10,6 +10,17 @@ outputs/*
 
 # LaTeX build output
 build/
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+*.xdv
+paper/*.log
+paper/*.pdf
 
 # Personal editor settings (contain machine-specific paths)
 .vscode/

@@ -3,7 +3,7 @@
 
 \usepackage[a4paper,margin=2.2cm,headheight=14pt]{geometry}
 \usepackage{xeCJK}
-\setCJKmainfont{Heiti TC}
+\IfFontExistsTF{Heiti TC}{\setCJKmainfont{Heiti TC}}{\setCJKmainfont{bsmi00lp.ttf}}  % Mac: Heiti TC, elsewhere: a font from TeX Live
 \usepackage{float}
 \usepackage{graphicx}
 \usepackage{amsmath,amssymb,bm}
