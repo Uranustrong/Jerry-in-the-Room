@@ -30,8 +30,8 @@ edge by up to about 12\,cm while turned).
 
 \subsection{Evaluations}
 \begin{enumerate}
-  \item \textbf{Tracking against hand labels.} 250 frames drawn at random from 43 of the 48 shots, with
-        clicked frames excluded, labeled by hand with a box around Jerry (or ``not visible'') without
+  \item \textbf{Tracking against hand labels.} A stratified random sample of 250 frames from 43 of the 48 shots,
+        with clicked frames excluded, labeled by hand with a box around Jerry (or ``not visible'') without
         seeing our output. We report how often Jerry is found and the box IoU \cite{everingham2010voc}.
   \item \textbf{YOLO check.} SAM\,2 alone versus SAM\,2 with the repair: glitches as defined in
         Section~\ref{sec:task1}, and the validation precision, recall and mAP of the detector.

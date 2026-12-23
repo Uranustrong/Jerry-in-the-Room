@@ -4,15 +4,18 @@
 %---------------------------------------------------------------------------------------------------
 \subsection{Tracking Jerry}
 \label{sec:eval-tracking}
-% Numbers: tracking evaluation on 250 random frames (see the slide "Evaluation: Tracking Jerry").
-% TODO: add the path of the hand labels / evaluation script to the repo and cite it here.
+% Numbers: outputs/eval/tracking_eval.md (labels: tracking_labels.json, script: tracking/evaluation/eval_tracking.py).
 
-Of the 250 random frames, 96 show Jerry.
+The 250 hand-labeled frames are a stratified random sample: 220 from the shots with Jerry and 30 from the
+shots marked as without him.
+Jerry is visible in 96 of them, all in the first group.
 Our tracking finds him in all 96, with a correct box (IoU\,$\geq$\,0.5) in 92 and a nearly exact box
-(IoU\,$\geq$\,0.75) in 85 (Table~\ref{tab:tracking}).
-For comparison, the same frames labeled twice by hand agree at a mean IoU of 0.96, which bounds what a
-box measure can show.
-% TODO: confirm that the 10 % / 4 % / 2 % are over the 154 frames without Jerry.
+(IoU\,$\geq$\,0.75) in 85; the mean IoU is 0.87 and the median 0.93 (Table~\ref{tab:tracking}).
+To measure how precise the labels themselves are, 25 frames were labeled a second time without showing the
+first label; on the 11 of them that show Jerry the two boxes agree at a mean IoU of 0.96, so a typical
+tracked box is almost as close to the label as a second label is.
+SAM\,2 alone already gets 91 of the 96 boxes right, so the YOLO check hardly changes the box accuracy; its
+benefit lies in the frames without Jerry.
 On the 154 frames without Jerry, the share of frames in which we wrongly report a box drops from
 10\,\% with SAM\,2 alone to 4\,\% with the YOLO check, and to 2\,\% after the colour check of Task 2,
 which discards long stretches of mask whose colour is clearly not Jerry's.
@@ -27,8 +30,10 @@ which discards long stretches of mask whose colour is clearly not Jerry's.
     \midrule
     Jerry visible and found          & 96 / 96 \\
     Box correct (IoU $\geq 0.5$)      & 92 / 96 \\
+    \quad with SAM\,2 only & 91 / 96 \\
     Box nearly exact (IoU $\geq 0.75$) & 85 / 96 \\
-    Hand labels drawn twice, mean IoU & 0.96 \\
+    Mean / median IoU                 & 0.87 / 0.93 \\
+    Hand labels drawn twice (11 frames), mean IoU & 0.96 \\
     \midrule
     Box where Jerry is not visible: SAM\,2 only & 10\,\% \\
     \quad with YOLO check                        & 4\,\% \\

@@ -91,7 +91,8 @@ nothing.
 
 **Label consistency** (25 frames labeled twice):
 - same "Jerry visible / not visible" answer in all 25 frames;
-- the two boxes overlap with mean IoU 0.961 (minimum 0.889), and their centres differ by 1.0 px on average.
+- Jerry is visible in 11 of them; there the two boxes overlap with mean IoU 0.961 (minimum 0.889), and their
+  centres differ by 1.0 px on average.
 
 ## Interpretation
 
