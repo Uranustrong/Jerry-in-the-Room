@@ -125,7 +125,7 @@ his timing but respects the limits of the stage and the robot.
 \subsubsection{Measuring Jerry}
 From each mask we take two values.
 Jerry's size $s$ is the square root of the mask's area in pixels, i.e.\ the side of a square as large as Jerry.
-His anchor $u$ is the mean column of the lowest third of the mask.
+His anchor $u$ is the horizontal centre of the lowest third of the mask.
 Using the lower body keeps waving arms or talking from moving the robot.
 All positions are measured in units of Jerry's size, which makes them independent of zooms and of the
 framing of a new shot.
@@ -136,8 +136,8 @@ Jerry's; in our clip these are 31 frames in which the mask sat mostly on Tom's e
 
 \subsubsection{Compensating camera pans}
 The camera often follows Jerry, so he can stay at the same screen position while he runs.
-Fig.~\ref{fig:pan} shows an example: in two frames one second apart, Jerry is at the same spot on screen,
-although the background behind him has changed.
+Fig.~\ref{fig:pan} shows an example: in two frames one second apart, Jerry is at almost the same spot on
+screen, although the background behind him has changed.
 Using only his screen position, the robot would stand still.
 Once both frames are placed by the measured camera pan, it becomes clear that he ran about four of his body
 sizes to the left.
@@ -193,24 +193,16 @@ are cut off at $0.9\,v_{\max}$.
 For calm clips $k$ is limited to 0.2\,m.
 Depth changes are scaled by a further 0.5, as the size-based depth is noisier than the lateral position.
 
-Between blocks the robot repositions.
-We compare two rules for where the next block starts:
-\emph{center} returns the robot to the stage centre, and \emph{planned} moves it to where the next block
-fits best, on the side where Jerry appears on screen.
-A block that needs more room than the stage has is scaled down (\emph{planned}) or squeezed softly near the
-edges (\emph{center}).
+Between blocks the robot repositions, mostly while Jerry is out of view.
+With a smooth minimum-jerk motion \cite{flash1985minjerk} it moves to where the next block fits best, leaning
+towards the side where Jerry appears on screen.
+A block that needs more room than the stage has is scaled down.
 
 The path also respects the limits of the Scout Mini.
 When it turns, its wheels slip, which odometry cannot see.
 The robot therefore stays parallel to the screen and drives forwards or backwards for Jerry's lateral motion,
 and depth changes become gentle diagonals.
-Speeds below 4\,cm/s are set to zero, since the motors stall or stutter there.
-
-\subsubsection{Execution check in simulation}
-We test every plan before it goes on the robot.
-In 20 random runs, a controller drives it with a simulated Scout Mini that is deliberately imperfect: commands
-arrive 0.05--0.2\,s late, up to 25\,\% of each turn is lost to wheel slip, and the speed is off by up to 3\,\%.
-We measure how far the robot ends up from the plan and whether its centre leaves the stage.
+Speeds below 4\,cm/s are set to zero, since the motors can stall or stutter there.
 
 %---------------------------------------------------------------------------------------------------
 \subsection{Task 3: Facing and Events}
@@ -223,7 +215,7 @@ It adds two things: the robot faces the way Jerry runs, and it shows what he doe
 \subsubsection{Facing}
 Jerry looks where he runs, but the Task 2 robot always faces the audience's right, so it drives every
 run to the left backwards.
-We therefore let it turn around by $180^\circ$, which takes about 2.4\,s.
+We therefore let it turn around by $180^\circ$, which takes about 2.3\,s.
 It may only turn while Jerry stands still or is out of view, and it must finish before his next movement
 starts.
 Whether a turn is worth it depends on what comes later: turning for a short run can leave the robot facing the
@@ -231,7 +223,7 @@ wrong way for a long one.
 We therefore choose all turns together, looking at the whole clip.
 Using dynamic programming, we find the combination in which the robot spends the least time facing away from
 Jerry's next visible movement, with a penalty of 1\,s per turn so that it does not turn for a short step.
-Wheel slip makes odometry misjudge such a turn by tens of degrees, so facing needs an external heading
+Wheel slip can make odometry misjudge such a turn by tens of degrees, so facing needs an external heading
 measurement.
 
 \subsubsection{Events}
@@ -245,8 +237,8 @@ stands (from how much the upper body shifts against the feet, and how much that 
 Moving back and forth counts as gesturing, a single change of posture does not.
 Table~\ref{tab:event-rules} lists the rules and the robot's motion for each event.
 Running means faster than 3 sizes per second; the remaining thresholds are in our code.
-The motions happen on the spot or only change the rhythm of the path, and every twist returns to the original
-heading.
+The motions stay within a few centimetres of the path or only change its rhythm, and every twist returns to the
+original heading.
 
 \begin{table}[t]
   \centering
