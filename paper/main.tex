@@ -5,7 +5,7 @@
 \usepackage{fontspec}
 \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]  % Times, as IEEEtran expects (xelatex has no ptm)
 \usepackage{xeCJK}
-\setCJKmainfont{bsmi00lp.ttf}
+\IfFontExistsTF{Heiti TC}{\setCJKmainfont{Heiti TC}}{\setCJKmainfont{bsmi00lp.ttf}}  % Mac: Heiti TC, elsewhere: a font from TeX Live
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
