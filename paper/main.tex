@@ -5,7 +5,10 @@
 \usepackage{fontspec}
 \setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]  % Times, as IEEEtran expects (xelatex has no ptm)
 \usepackage{xeCJK}
-\IfFontExistsTF{Heiti TC}{\setCJKmainfont{Heiti TC}}{\setCJKmainfont{bsmi00lp.ttf}}  % Mac: Heiti TC, elsewhere: a font from TeX Live
+% Prefer Heiti TC, then the traditional-Chinese TeX font, then Fandol.
+\IfFontExistsTF{Heiti TC}
+  {\setCJKmainfont{Heiti TC}}
+  {\IfFontExistsTF{bsmi00lp.ttf}{\setCJKmainfont{bsmi00lp.ttf}}{\setCJKmainfont{FandolSong-Regular.otf}}}
 \usepackage{amsmath,amssymb}
 \usepackage{booktabs}
 \usepackage{graphicx}
@@ -161,6 +164,12 @@ T.~Flash and N.~Hogan,
 Y.~Kanayama, Y.~Kimura, F.~Miyazaki, and T.~Noguchi,
 ``A stable tracking control method for an autonomous mobile robot,''
 in \emph{Proc. IEEE ICRA}, 1990, pp.~384--389.
+
+\bibitem{yi2009skid}
+J.~Yi, H.~Wang, J.~Zhang, D.~Song, S.~Jayasuriya, and J.~Liu,
+``Kinematic modeling and analysis of skid-steered mobile robots with applications to
+low-cost inertial-measurement-unit-based motion estimation,''
+\emph{IEEE Trans. Robotics}, vol.~25, no.~5, pp.~1087--1097, 2009.
 
 \bibitem{garrido2014aruco}
 S.~Garrido-Jurado, R.~Mu\~noz-Salinas, F.~J. Madrid-Cuevas, and M.~J. Mar\'in-Jim\'enez,

@@ -44,19 +44,26 @@ from 10\,\% to 4\,\%, and to 2\,\% with the colour check of Task 2.
 %---------------------------------------------------------------------------------------------------
 \subsection{Synchronization on the Real Robot}
 \label{sec:eval-sync}
-% TODO: re-check these numbers before submission (computed from userStudy/7min_cam.mp4).
+% TODO: re-check the video-derived correlation and lag before submission (userStudy/7min_cam.mp4).
 
-We recorded a 7-minute run with the cartoon and an overhead view of the stage in one video.
-To measure synchronization without instrumenting the robot, we compare the robot's visible motion
-(the mean absolute frame difference inside the stage area) with the plan's speed
-$|v| + 0.15\,|\omega|$ over a range of time offsets.
-The correlation peaks at 0.80--0.91 in the segments we examined, at an offset of about 0.25\,s:
-the robot moves when the plan says it should and trails it by about a quarter of a second, the sum of
-the playback clock, network and control-loop latency and the chassis response.
-This lag is small compared to the length of Jerry's movements, but it is visible in quick events such
-as the startle twist; the follower's feed-forward look-ahead can compensate a measured, fixed delay.
-\todo{add the results of the logged synchronization analysis (\texttt{analyze\_sync.py}): send-to-decision
-delay, pause/resume response, and the ArUco-corrected vs.\ uncorrected odometry error.}
+The Scout Mini completed the 457.5\,s synchronized run without a tracking-error abort.
+The recorded video shows a motion correlation of 0.80--0.91 in the examined segments, with a
+lag of approximately 0.25\,s relative to the planned speed $|v|+0.15\,|\omega|$.
+Both the playback stream and controller operated at approximately 25\,Hz. The median local delay from receiving a new playback packet to its first control decision was 0.38\,ms.
+The PC clocks were offset, preventing a reliable estimate of the one-way network delay.
+
+Figure~\ref{fig:scout-tracking-error} shows the tracking errors over 11{,}439 control samples.
+The position and yaw RMS errors were 3.63\,cm and $3.00^\circ$, respectively, with maxima of
+31.05\,cm and $28.33^\circ$. These errors are measured relative to stage-frame odometry.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{scout_tracking_error.pdf}
+  \caption{Position error (Euclidean distance) and absolute wrapped yaw error between
+           the timed reference and stage-frame odometry during the 457.5\,s synchronized run.}
+  \label{fig:scout-tracking-error}
+\end{figure}
+
 
 %---------------------------------------------------------------------------------------------------
 \subsection{Audience Study}

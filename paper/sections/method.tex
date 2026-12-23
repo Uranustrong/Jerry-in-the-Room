@@ -262,44 +262,64 @@ Table~\ref{tab:event-rules} lists the rules and the robot's motion for each even
 \subsection{Execution on the Robot}
 \label{sec:exec}
 
-\subsubsection{Localization}
-A fixed camera views the whole stage.
-In a one-time calibration the operator clicks the four stage corners in the image, measured at the
-height of the marker, which defines a homography from image to stage coordinates.
-An ArUco marker \cite{garrido2014aruco} (dictionary $4\times4$, sub-pixel corner refinement) is mounted
-flat on top of the robot, centred over the chassis.
-Its four corners, mapped through the homography, give the robot's position and yaw on the stage in
-every camera frame, which the camera PC streams to the robot PC over UDP.
+The robot follows a time-indexed reference $(x_r,y_r,\theta_r,v_r,\omega_r)$ in stage coordinates.
+As illustrated in Fig.~\ref{fig:robot-control}, a PC handling camera and video playback sends poses
+and playback time to the SCOUT PC over UDP. A ROS\,2 node \cite{macenski2022ros2} combines the visual pose with
+the robot's odometry and publishes velocity commands on \texttt{/cmd\_vel}.
 
-\subsubsection{Initial alignment}
-Before the show, the follower drives the robot to the plan's first pose: it turns towards it,
-approaches at up to 0.2\,m/s and aligns the yaw at up to 0.6\,rad/s.
-Once the camera pose is within 3\,cm and 0.06\,rad of the target and the odometry reports the robot at
-rest for 0.4\,s, the odometry frame is aligned to the camera's stage frame.
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{scout_control.pdf}
+  \caption{Video-synchronized motion control with camera-based odometry correction.}
+  \label{fig:robot-control}
+\end{figure}
 
-\subsubsection{Synchronization}
-The video is played with mpv; a bridge reads the playback position through mpv's IPC socket and sends
-it, together with the play/pause state, to the robot PC 25 times per second.
-The video position, not the robot PC's clock, indexes the plan, so pausing the video pauses the robot
-and the two cannot drift apart.
-Pausing commands zero velocity; resuming samples the current video position and ramps up.
-
-\subsubsection{Tracking control}
-At 25\,Hz the follower interpolates the plan at the current video time and computes, with the pose
-errors expressed in the robot frame (forward $e_x$, lateral $e_y$, heading $e_\theta$),
+\subsubsection{Camera-based localization and initialization}
+To compensate for odometry drift caused by wheel slip during skid-steering \cite{yi2009skid}, a fixed camera tracks an oriented ArUco marker \cite{garrido2014aruco} mounted above the chassis centre.
+Four manually selected stage corners at marker height define a homography from the image to the $3\times2$\,m stage. Let $\mathbf{f}$ and $\mathbf{b}$ be the mapped midpoints of the marker's
+front and rear edges. The absolute visual pose is
 \begin{align}
-  v &= v_r \cos e_\theta + k_x e_x, \\
-  \omega &= \omega_r + k_y v_r e_y + k_\theta e_\theta,
+  \mathbf{p}_c &= (\mathbf{f}+\mathbf{b})/2, \\
+  \theta_c &= \operatorname{atan2}(f_y-b_y,f_x-b_x).
 \end{align}
-with $k_x = 1.8$, $k_y = 5.0$, $k_\theta = 3.0$, a Kanayama-style law \cite{kanayama1990stable} with the
-plan's velocities as feed-forward.
-Commands are limited to 1\,m/s, 2.1\,rad/s, 1.6\,m/s$^2$ and 7.2\,rad/s$^2$ and published on
-\texttt{/cmd\_vel}.
-The pose comes from the robot's odometry, transformed into the stage frame.
-Every accepted camera observation corrects that transform by a fraction 0.2 of the innovation, at most
-3\,cm and 0.04\,rad per observation, so the corrections remove drift without jolting the robot;
-observations more than 0.35\,m or 0.6\,rad away from the prediction, or outside the stage, are
-rejected.
-When the marker is occluded the robot continues on odometry.
-For safety the run aborts (zero velocity) on stale odometry (0.25\,s), a lost video stream (0.3\,s), a
-jump in the video position, or a tracking error above 0.35\,m or 0.8\,rad.
+Before playback, the robot uses this pose to approach the first reference position and align its heading. Once it is stationary within the target tolerances, the visual pose establishes the initial transformation from the odometry frame to the stage frame.
+
+\subsubsection{Continuous odometry correction}
+During execution, odometry provides motion estimates between camera observations. Each valid visual measurement corrects the predicted stage pose $(\hat{\mathbf{p}},\hat\theta)$ at the
+estimated observation time. Define $\delta\mathbf{p}=\mathbf{p}_c-\hat{\mathbf{p}}$ and $\delta\theta=\operatorname{wrap}(\theta_c-\hat\theta)$, where
+$\operatorname{wrap}$ returns the shortest signed angle.
+The corrected pose is
+\begin{align}
+  \hat{\mathbf{p}}^+ &= \hat{\mathbf{p}}+
+    \operatorname{sat}_{0.03}(\alpha\delta\mathbf{p}), \\
+  \hat\theta^+ &= \operatorname{wrap}\bigl(\hat\theta+
+    \operatorname{sat}_{0.04}(\alpha\delta\theta)\bigr),
+\end{align}
+where $\alpha=0.2$ and $\operatorname{sat}_b$ bounds the correction magnitude by $b$. The corrected pose updates the odometry-to-stage transformation. Inconsistent visual measurements are rejected, and the robot continues using its most recent alignment when marker detection is not available.
+
+\subsubsection{Synchronization and tracking control}
+The mpv playback position is streamed to the SCOUT PC at approximately 25\,Hz. At each control
+step, the follower interpolates the reference at the received video time. Pausing commands zero velocity, and resuming continues from the current playback position.
+
+Let $(\hat x,\hat y,\hat\theta)$ denote the corrected robot pose. The reference error in the robot
+frame is
+\begin{equation}
+  \begin{bmatrix}e_x\\ e_y\end{bmatrix}
+  =
+  \begin{bmatrix}
+    \cos\hat\theta & \sin\hat\theta\\
+    -\sin\hat\theta & \cos\hat\theta
+  \end{bmatrix}
+  \begin{bmatrix} x_r-\hat x\\ y_r-\hat y\end{bmatrix},
+\end{equation}
+with $e_\theta=\operatorname{wrap}(\theta_r-\hat\theta)$.
+The 25\,Hz controller, adapted from Kanayama et al.\ \cite{kanayama1990stable}, combines
+feed-forward velocities with pose-error feedback,
+\begin{align}
+  v &= v_r\cos e_\theta+k_x e_x, \\
+  \omega &= \omega_r+k_y v_r e_y+k_\theta e_\theta,
+\end{align}
+where $(k_x,k_y,k_\theta)=(1.8,5.0,3.0)$.
+Velocity and acceleration limits are applied before sending the commands. The follower stops at the
+end of playback or if odometry becomes stale, synchronization is lost, or tracking errors exceed
+the configured limits. Timestamped playback and controller logs support the evaluation in Section~\ref{sec:eval-sync}.

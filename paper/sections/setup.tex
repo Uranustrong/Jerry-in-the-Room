@@ -7,6 +7,7 @@ We use one \emph{Tom and Jerry} cartoon of 457.6\,s ($640\times360$, 23.98\,fram
 Jerry appears in 27 shots; the other 21 show only Tom, other characters or titles.
 
 \subsection{Hardware and software}
+The physical arrangement is shown in Fig.~\ref{fig:robot-setup}.
 \begin{itemize}
   \item \textbf{Robot:} AgileX Scout Mini, a four-wheel skid-steer base of about
         $0.61\times0.58$\,m, driven through its ROS\,2 driver (\texttt{/cmd\_vel} in,
@@ -21,6 +22,19 @@ Jerry appears in 27 shots; the other 21 show only Tom, other characters or title
         SAM\,2 and YOLO training run on a CUDA GPU; Tasks 2 and 3 run on a laptop CPU in a few
         minutes for the whole clip.
 \end{itemize}
+
+\begin{figure}[t]
+  \centering
+  \IfFileExists{figures/scout_setup.jpg}{%
+    \includegraphics[width=\columnwidth]{scout_setup.jpg}%
+  }{%
+    \fbox{\parbox[c][3.5cm][c]{0.93\columnwidth}{\centering
+      \small Placeholder: SCOUT MINI, roof-mounted ArUco marker, fixed camera,
+      stage, and projection screen}}%
+  }
+  \caption{Physical setup of the robot performance and camera-based localization system.}
+  \label{fig:robot-setup}
+\end{figure}
 
 \subsection{Plan settings}
 The plan handed to the robot includes facing and all four events.
