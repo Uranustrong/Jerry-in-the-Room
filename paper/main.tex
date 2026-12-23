@@ -37,7 +37,7 @@
 \begin{abstract}
 Physical effects make watching a film more immersive, but in 4D cinemas each effect is authored by hand.
 We present a pipeline that turns a cartoon clip automatically into a timed motion plan for a mobile robot
-that performs the main character's movement on a stage in front of the screen.
+that performs the main character's movement on a stage.
 Our case study is a 7.6-minute \emph{Tom and Jerry} cartoon performed by an AgileX Scout Mini on a
 3\,m\,$\times$\,2\,m stage.
 Offline, (1) SAM\,2 tracks Jerry shot by shot from a few clicks, checked by a YOLO detector trained on
@@ -46,7 +46,7 @@ camera pans with feature matching and smoothing with a Kalman/RTS smoother, and 
 skid-steer robot can drive it; (3) a facing layer and four detected events (startle, slow steps,
 gesturing, wind-up) change \emph{how} the robot moves without changing \emph{where}.
 Online, a ROS\,2 follower tracks the plan at 25\,Hz, synchronized to the video player's clock and
-corrected by a ceiling camera that localizes an ArUco marker on the robot.
+corrected by a fixed overlooking camera that localizes an ArUco marker on the robot.
 On 250 randomly chosen hand-labeled frames our tracking finds Jerry in all 96 frames that show him,
 with a correct box (IoU\,$\geq$\,0.5) in 92.
 The event detector is 88\,\% precise and finds 70\,\% of the events after adjudication.

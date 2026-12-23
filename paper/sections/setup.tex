@@ -7,17 +7,20 @@ We use one \emph{Tom and Jerry} cartoon of 457.6\,s ($640\times360$, 23.98\,fram
 Jerry appears in 27 shots; the other 21 show only Tom, other characters or titles.
 
 \subsection{Hardware and software}
-The physical arrangement is shown in Fig.~\ref{fig:robot-setup}.
+The physical arrangement is shown in Fig.~\ref{fig:robot-setup}; the parts we built are described in
+Section~\ref{sec:hardware}.
 \begin{itemize}
   \item \textbf{Robot:} AgileX Scout Mini, a four-wheel skid-steer base of about
         $0.61\times0.58$\,m, driven through its ROS\,2 driver (\texttt{/cmd\_vel} in,
-        \texttt{/odom} out), with a laptop on board.
-  \item \textbf{Stage:} a $3\times2$\,m area in front of the screen \todo{describe the real stage, screen and
-        room used for the demo}.
-  \item \textbf{Localization:} a fixed camera above the stage and a printed ArUco marker
-        on the robot \todo{camera model and mounting height}.
-  \item \textbf{Playback:} mpv on a separate PC, connected to the robot PC by a local network; the
-        pose and clock streams are UDP.
+        \texttt{/odom} out), with a ThinkPad T470p on board.
+  \item \textbf{Stage:} a $3\times2$\,m area of indoor tiled floor. There is no projection screen: the video plays
+        on a laptop. ``Screen side'' denotes the far edge of the stage, where a screen would stand.
+  \item \textbf{Localization:} a Logitech C920 webcam on our stand, about 1.4\,m high, and a printed ArUco
+        marker on the robot.
+  \item \textbf{Playback:} mpv on a separate laptop, which also runs the camera tracker and is connected to the
+        robot laptop by a local network; the pose and clock streams are UDP.
+  \item \textbf{Deployment:} ROS\,2 and the robot drivers run on the robot laptop. One script on the second
+        laptop opens the driver, follower, video player, camera tracker and clock bridge.
   \item \textbf{Offline pipeline:} Python with SAM\,2.1, Ultralytics YOLO11, OpenCV and NumPy.
         SAM\,2 and YOLO training run on a CUDA GPU; Tasks 2 and 3 run on a laptop CPU in a few
         minutes for the whole clip.
@@ -25,14 +28,9 @@ The physical arrangement is shown in Fig.~\ref{fig:robot-setup}.
 
 \begin{figure}[t]
   \centering
-  \IfFileExists{figures/scout_setup.jpg}{%
-    \includegraphics[width=\columnwidth]{scout_setup.jpg}%
-  }{%
-    \fbox{\parbox[c][3.5cm][c]{0.93\columnwidth}{\centering
-      \small Placeholder: SCOUT MINI, roof-mounted ArUco marker, fixed camera,
-      stage, and projection screen}}%
-  }
-  \caption{Physical setup of the robot performance and camera-based localization system.}
+  \includegraphics[width=\columnwidth]{scout_setup.jpg}
+  \caption{Physical setup: the Scout Mini with its ArUco marker, the mast of the camera stand, and the laptop
+           showing the video next to the camera tracker's view.}
   \label{fig:robot-setup}
 \end{figure}
 

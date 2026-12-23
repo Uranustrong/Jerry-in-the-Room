@@ -5,7 +5,7 @@ Cinemas sell immersion: 4D theatres move the seats, blow air and spray water in 
 These effects are expensive and, more importantly, authored by hand for every film
 \cite{ghinea2014mulsemedia}.
 We ask whether a physical effect can instead be generated automatically from the video itself.
-Our effect is an actor: a mobile robot on a small stage in front of the screen that performs what the
+Our effect is an actor: a mobile robot on a small stage that performs what the
 main character does, running when he runs, stopping when he stops, flinching when he is startled.
 
 \emph{Tom and Jerry} is a good test case.
@@ -34,7 +34,7 @@ pipeline (Fig.~\ref{fig:pipeline}):
 Everything up to here runs offline and produces a plain CSV file: the robot's pose and velocity
 25 times per second, indexed by video time.
 On stage (Section~\ref{sec:exec}), a ROS\,2 follower \cite{macenski2022ros2} tracks this plan while
-the video plays, using the video player's clock as the master clock and a ceiling camera that
+the video plays, using the video player's clock as the master clock and a fixed camera on a stand that
 localizes an ArUco marker \cite{garrido2014aruco} on the robot to correct odometry drift.
 
 \begin{figure}[t]

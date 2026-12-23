@@ -20,7 +20,7 @@ The result of the offline tasks is the \emph{robot plan}: a table with one row e
 video time $t$, the robot's planned position $(x, y)$ on the stage, its heading $\theta$, and the
 feed-forward linear and angular velocities $(v, \omega)$.
 Stage coordinates run from the audience's left ($x = 0$) to right ($x = 3$\,m) and from the audience
-($y = 0$) to the screen ($y = 2$\,m); $\theta = 0$ points to the audience's right, i.e.\ parallel to
+($y = 0$) to the screen side ($y = 2$\,m); $\theta = 0$ points to the audience's right, i.e.\ parallel to
 the screen.
 
 %---------------------------------------------------------------------------------------------------
@@ -257,6 +257,46 @@ Table~\ref{tab:event-rules} lists the rules and the robot's motion for each even
     \bottomrule
   \end{tabular}
 \end{table}
+
+%---------------------------------------------------------------------------------------------------
+\subsection{Hardware Design}
+\label{sec:hardware}
+
+Running the plan on a real robot needs two things that the Scout Mini does not provide: a fixed viewpoint
+for the localization camera and a way to attach our equipment to the robot and the stand
+(Fig.~\ref{fig:hardware}).
+
+\textbf{Laptop adapter.}
+A laser-cut adapter plate (Fig.~\ref{fig:hardware}(a)) bolts the ThinkPad T470p laptop, which runs the
+robot-side software, onto the Scout Mini.
+
+\textbf{Camera stand.}
+A Logitech HD Pro Webcam C920 looks down on the stage from a stand built from aluminium profiles, with a
+cross-shaped base and a single upright mast (Fig.~\ref{fig:hardware}(c)).
+The camera sits about 1.4\,m high in a custom mount on top of the mast (Fig.~\ref{fig:hardware}(b)).
+We adjusted its height and angle to fit the view at hand; the four-corner calibration of
+Section~\ref{sec:exec} maps each new view to stage coordinates.
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[b]{0.38\textwidth}
+    \centering
+    \includegraphics[height=4.2cm,trim=35 94 33 84,clip]{CAD-1.pdf}
+    \caption{Laptop adapter.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.38\textwidth}
+    \centering
+    \includegraphics[height=4.2cm,trim=147 75 126 65,clip]{CAD-2.pdf}
+    \caption{Camera mount.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.18\textwidth}
+    \centering
+    \includegraphics[height=4.2cm]{hw_stand_crop.jpg}
+    \caption{Camera stand.}
+  \end{subfigure}
+  \caption{Hardware designed for the performance.}
+  \label{fig:hardware}
+\end{figure*}
 
 %---------------------------------------------------------------------------------------------------
 \subsection{Execution on the Robot}
