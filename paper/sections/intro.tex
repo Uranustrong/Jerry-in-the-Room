@@ -1,9 +1,8 @@
 \section{Introduction}
 \label{sec:intro}
 
-Cinemas sell immersion: 4D theatres move the seats, blow air and spray water in time with the film.
-These effects are expensive and, more importantly, authored by hand for every film
-\cite{ghinea2014mulsemedia}.
+4D cinemas move the seats, blow air and spray water in time with the film to make it more immersive,
+but every effect is authored by hand for every film \cite{ghinea2014mulsemedia}.
 We ask whether a physical effect can instead be generated automatically from the video itself.
 Our effect is an actor: a mobile robot on a small stage that performs what the
 main character does, running when he runs, stopping when he stops, flinching when he is startled.
@@ -14,22 +13,19 @@ Jerry, a small mouse, moves mostly across the floor, which a ground robot can co
 At the same time cartoons are hard for a perception pipeline: the camera pans and cuts constantly,
 the characters squash, stretch and blur, and no off-the-shelf detector knows Jerry.
 
-Turning a character's motion into a robot performance raises three questions, which structure our
-pipeline (Fig.~\ref{fig:pipeline}):
+Our pipeline answers three questions (Fig.~\ref{fig:pipeline}):
 \begin{enumerate}
   \item \textbf{Where is Jerry in each frame?} (Task~1, Section~\ref{sec:task1}.)
         We track him with SAM\,2 \cite{ravi2024sam2} from a few clicks per shot and check the tracking
         with a YOLO detector \cite{ultralytics2024yolo11} trained on SAM\,2's own clean frames.
   \item \textbf{Where is Jerry in the room, and how should the robot move there?}
         (Task~2, Section~\ref{sec:task2}.)
-        Image positions are not room positions: the camera follows Jerry, so he often stays at the same
-        spot on screen while he runs.
-        We compensate camera pans, express positions in units of Jerry's own size, and plan a path that
-        keeps the clip's timing yet respects what a real skid-steer robot can do.
+        The camera follows Jerry, so he often stays at the same spot on screen while he runs; we
+        compensate camera pans and plan a path that keeps the clip's timing and that a skid-steer robot
+        can drive.
   \item \textbf{How should the robot move to look like Jerry?} (Task~3, Section~\ref{sec:task3}.)
-        A robot that only translates looks like a cursor.
-        We add a facing layer, so the robot drives nose first the way Jerry looks, and four motion
-        events detected from Jerry's movement that are rendered as robot gestures.
+        A facing layer makes the robot drive nose first the way Jerry looks, and four motion events
+        detected from Jerry's movement are rendered as robot gestures.
 \end{enumerate}
 Everything up to here runs offline and produces a plain CSV file: the robot's pose and velocity
 25 times per second, indexed by video time.
@@ -57,7 +53,7 @@ localizes an ArUco marker \cite{garrido2014aruco} on the robot to correct odomet
     \draw[arr] (t3) -- (plan); \draw[arr] (plan) -- (exec); \draw[arr] (sync) -- (exec);
     \draw[arr] (exec.south) |- ++(0,-0.3) -| (robot.south);
     \node[font=\scriptsize\itshape, anchor=south west] at ([yshift=1pt]clip.north west) {offline, before the show};
-    \node[font=\scriptsize\itshape, anchor=north west] at ([yshift=-1pt]robot.south west) {online, during the show};
+    \node[font=\scriptsize\itshape, anchor=north west] at ([yshift=-0.38cm]robot.south west) {online, during the show};
   \end{tikzpicture}
   \caption{Pipeline. Tasks 1--3 run offline and write a timed robot plan; on stage a follower only
            tracks that plan, synchronized to the video.}
@@ -70,5 +66,5 @@ trained on its own pseudo-labels as an independent check;
 (ii) a method that lifts a cartoon character's motion to a stage path under camera pans and cuts and
 plans it for a real skid-steer robot;
 (iii) a facing layer and a motion-event layer that make the robot expressive without changing its path;
-(iv) an evaluation of tracking and events against blind hand labels, and an audience study design that
+(iv) an evaluation of tracking and events against blind hand labels, and an audience study that
 compares watching the cartoon with and without the robot.

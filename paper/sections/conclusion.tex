@@ -3,40 +3,36 @@
 
 We turned a 7.6-minute cartoon into a performance by a mobile robot with a pipeline that needs only a
 few clicks per shot.
-Three design choices carried the project.
+Because the show is known in advance, every offline step looks into the future: the RTS smoother has no
+lag, the planner moves the robot to where the next run fits before Jerry appears, and the facing layer
+chooses its turns for the whole clip, so any delay on stage comes from the hardware.
 
-\emph{Use the whole clip.}
-Since the show is known in advance, every step can look into the future: the RTS smoother has no lag,
-the planner moves the robot to where the next run fits before Jerry appears, and the facing layer
-chooses its turns for the whole clip.
-The robot is therefore never late because of the pipeline, only because of the hardware.
-
-\emph{Plan for the real robot, not the ideal one.}
+The plan is made for the real robot.
 Wheels slip in turns and motors stall at low speeds, so the plan avoids unnecessary turning and crawling and
 keeps a margin to the stage edge.
 Turning the robot around still needs something odometry cannot provide, an external heading.
 
-\emph{Be careful where a mistake is visible.}
-The YOLO check deletes a mask only where no click supports it, and the startle rule is strict: a false
-twist is noticed at once by an audience, a missing one is not.
-The event evaluation shows the price, a startle recall of 29\,\%, and that the blind labels and our rules
-disagree on what counts as an event far more than the detector and its rules do.
+Where a mistake would be visible, we chose caution: the YOLO check deletes a mask only where no click
+supports it, and the startle rule is strict, at the price of a startle recall of 29\,\%.
+The event evaluation also shows that the blind labels and our rules disagree on what counts as an event
+far more than the detector and its rules do, and the audience study that viewers notice the robot's
+path and rhythm but miss its quick gestures.
 
 \textbf{Limitations.}
-All results are on a single cartoon, and the event thresholds were tuned on it.
+All results are on a single cartoon, on whose events the thresholds were tuned.
 Depth from size is coarse, so depth motion is scaled down.
 The tracking evaluation uses one labeler and covers 96 frames with Jerry.
 The robot has three degrees of freedom: it can show where Jerry goes, his rhythm and a few gestures, but
 not jumps, falls or what he holds.
 
 \textbf{Future work.}
-An open-vocabulary detector \cite{liu2023grounding} could replace the YOLO training and make the
-pipeline work on a new cartoon without clicks for the check.
-Event thresholds should be tuned on separately labeled cartoons, with a second labeler.
-On the robot side, compensating the measured 0.25\,s lag by look-ahead, and adding light, sound or a
-second robot for Tom, are natural next steps.
+An open-vocabulary detector \cite{liu2023grounding} could replace the YOLO training, so that a new
+cartoon needs no detector training.
+Event thresholds should be tuned on separately labeled cartoons with a second labeler.
+On the robot side, look-ahead can compensate the measured 0.25\,s lag, and larger gestures, light,
+sound or a second robot for Tom could make the performance easier to read.
 
 \section*{Code and Video}
-Source code: \url{https://github.com/Uranustrong/Jerry-in-the-Room}
-\todo{make the repository public or add the TAs}.\\
-Demo video (Team9\_Jerry\_in\_the\_Room.mp4): \todo{YouTube or Google Drive link}.
+Source code: \url{https://github.com/Uranustrong/Jerry-in-the-Room}\\
+Demo video (Team9\_Jerry\_in\_the\_Room.mp4):
+\url{https://drive.google.com/file/d/1mrB3nWx8tCqW8OhpyckE5iDRpvW9OoTD/view}
