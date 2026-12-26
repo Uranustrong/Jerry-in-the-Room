@@ -32,16 +32,11 @@ frame independently, but need labeled data for a new class, and COCO \cite{lin20
 are pre-trained, contains no cartoon mouse.
 We combine the two: SAM\,2 creates pseudo-labels \cite{lee2013pseudo} from its own clean frames, and the
 resulting detector checks SAM\,2.
-Open-vocabulary detectors such as Grounding DINO \cite{liu2023grounding} could replace the training step
-and are a natural extension.
 
-\textbf{Camera motion and smoothing.}
-We estimate camera pans with ORB features \cite{rublee2011orb} and RANSAC \cite{fischler1981ransac},
-falling back to phase correlation \cite{kuglin1975phase} on flat backgrounds, and smooth the measured
-motion with a Kalman filter \cite{kalman1960} and a Rauch--Tung--Striebel (RTS) smoother
-\cite{rauch1965rts}, which is possible because the whole clip is known in advance.
-
-\textbf{Trajectory tracking and localization.}
-Our follower is a feed-forward tracking controller in the style of Kanayama et al.\
-\cite{kanayama1990stable}; the robot is localized on stage with ArUco fiducial markers
-\cite{garrido2014aruco} and runs on ROS\,2 \cite{macenski2022ros2}.
+\textbf{Building blocks.}
+Camera pans are estimated with ORB features \cite{rublee2011orb} and RANSAC \cite{fischler1981ransac},
+with phase correlation \cite{kuglin1975phase} as a fallback, and Jerry's motion is smoothed with a Kalman
+filter \cite{kalman1960} and a Rauch--Tung--Striebel (RTS) smoother \cite{rauch1965rts}.
+On stage, a feed-forward tracking controller after Kanayama et al.\ \cite{kanayama1990stable} running on
+ROS\,2 \cite{macenski2022ros2} follows the plan, and ArUco markers \cite{garrido2014aruco} localize
+the robot.

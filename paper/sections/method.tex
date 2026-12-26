@@ -34,30 +34,23 @@ detector, which checks the result.
 \subsubsection{Shots and clicks}
 The video is decoded at 8\,frames/s and $640\times360$ pixels (3{,}661 frames) and split into
 48 shots at cuts, found by ffmpeg's scene-change score (threshold 0.3).
-We track per shot because SAM\,2 holds all frames of a clip in memory and because a cut is exactly
-where a propagated mask goes wrong.
-An annotation window shows one shot at a time.
-A left click marks Jerry, a right click marks background or Tom (a frame with only right clicks means
-that Jerry is not visible there), and confirming a shot without any click marks it as
-\emph{skipped}, i.e.\ Jerry does not appear.
-Clicks are stored by their time in the original video, so they survive changes of frame rate or shot
-boundaries and can be shared between team members.
-In total we clicked on 283 frames (7.7\,\%) in 27 shots, a median of about 6 per shot; nearly half of
-the clicks are in one shot, where we stepped through three fast sequences frame by frame.
+We track per shot because a propagated mask goes wrong at cuts.
+In an annotation window, a left click marks Jerry, a right click marks background or Tom, and a shot
+confirmed without clicks is \emph{skipped} (no Jerry).
+Clicks are stored by video time, so they survive changes of frame rate or shot boundaries.
+We clicked on 283 frames (7.7\,\%) in 27 shots, a median of about 6 per shot; nearly half of the
+clicks are in one shot with three fast sequences that we stepped through frame by frame.
 The other 21 shots (1{,}181 frames) were skipped.
 
 \subsubsection{SAM\,2 propagation}
 Each clicked shot is tracked with the SAM\,2.1 video predictor \cite{ravi2024sam2}, using the smallest
 model (Hiera-T).
-Long shots are processed in chunks of at most 160 frames to bound memory, and each frame is
-conditioned only on the four closest clicked frames; with SAM\,2's default of using all clicked
-frames, the run time grows sharply as clicks accumulate.
-The result is a binary mask of Jerry in every frame, from which we derive his bounding box, centre and
-area.
+Long shots are processed in chunks of at most 160 frames, and each frame is conditioned only on the
+four closest clicked frames, since with all clicked frames the run time grows sharply.
+The result is a mask of Jerry in every frame, from which we derive his box, centre and area.
 
 \subsubsection{YOLO as an independent check}
-SAM\,2 carries the mask from frame to frame.
-This memory makes it robust to brief occlusion, but when it slips onto a lamp or onto Tom it keeps
+SAM\,2's memory makes it robust to brief occlusion, but when it slips onto a lamp or onto Tom it keeps
 following the wrong object (Fig.~\ref{fig:yolo}).
 A detector that judges every frame on its own does not have this failure mode, but no detector knows
 Jerry: COCO \cite{lin2014coco} has no cartoon mouse, and the Tom-and-Jerry data sets shared online are
@@ -71,15 +64,12 @@ or a flicker (Jerry visible or invisible for at most 2 frames inside a shot),
 (b) masks that consist of several pieces (largest piece $<90$\,\% of the pixels),
 (c) stretches of mask that contain no click, where SAM\,2 picked something up on its own.
 This leaves 1{,}071 positive frames.
-Every third frame of the skipped shots (394 frames) serves as a negative, which teaches the detector
-to say ``no Jerry'' also when only Tom is visible.
-Six whole shots are held out for validation (177 positive and 20 negative frames), so that validation
-measures generalization to unseen shots rather than to neighbouring frames.
-
-We fine-tune YOLO11n \cite{ultralytics2024yolo11}, pre-trained on COCO, for a single class at an input
-size of 640 for up to 80 epochs with early stopping after 20 epochs without improvement; training
-stopped after 62 epochs (17\,min on a GPU) and the best weights are from epoch 42.
-The detector is then run on every frame.
+Every third frame of the skipped shots (394 frames) is a negative, so the detector also learns to say
+``no Jerry'' when only Tom is visible.
+Six whole shots (177 positive, 20 negative frames) are held out, so that validation measures
+generalization to unseen shots rather than to neighbouring frames.
+We fine-tune the COCO-pre-trained YOLO11n \cite{ultralytics2024yolo11} for one class at 640\,px with
+early stopping (best epoch 42 of 62, 17\,min on a GPU) and run it on every frame.
 
 \subsubsection{Repair rules}
 For each tracked shot we compare SAM\,2's box with confident detections (confidence $\geq 0.6$,
@@ -92,9 +82,8 @@ confirmed by a detection in a neighbouring frame):
   \item \emph{Unconfirmed mask}: a stretch of mask without any click or prompt in which the detector
         agrees on fewer than half of the frames is removed.
 \end{itemize}
-Detections where SAM\,2 has no mask are only reported to the annotator, never added: YOLO's own false
-positives (motion streaks, furniture, the studio logo) would otherwise create a Jerry who is not there.
-The clicks therefore always win over the detector.
+Detections where SAM\,2 has no mask are only reported to the annotator, never added, because YOLO's
+own false positives (motion streaks, furniture, the studio logo) would create a Jerry who is not there.
 In the final run the repair removed 89 frames of mask and added one box prompt.
 
 \begin{figure}[t]
