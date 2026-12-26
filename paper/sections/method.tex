@@ -47,8 +47,8 @@ the clicks are in one shot, where we stepped through three fast sequences frame 
 The other 21 shots (1{,}181 frames) were skipped.
 
 \subsubsection{SAM\,2 propagation}
-Each clicked shot is tracked with the SAM\,2.1 video predictor \cite{ravi2024sam2}
-\todo{confirm model size used for the final run, e.g.\ Hiera-T}.
+Each clicked shot is tracked with the SAM\,2.1 video predictor \cite{ravi2024sam2}, using the smallest
+model (Hiera-T).
 Long shots are processed in chunks of at most 160 frames to bound memory, and each frame is
 conditioned only on the four closest clicked frames; with SAM\,2's default of using all clicked
 frames, the run time grows sharply as clicks accumulate.
