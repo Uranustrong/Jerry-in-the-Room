@@ -42,7 +42,7 @@ Our case study is a 7.6-minute \emph{Tom and Jerry} cartoon performed by an Agil
 3\,m\,$\times$\,2\,m stage.
 Offline, (1) SAM\,2 tracks Jerry shot by shot from a few clicks, checked by a YOLO detector trained on
 SAM\,2's own clean frames; (2) Jerry's image motion is lifted to a path on the stage, compensating
-camera pans with feature matching and smoothing with a Kalman/RTS smoother, and planned so that a real
+camera pans with feature matching, smoothed with a Kalman filter and an RTS smoother, and planned so that a real
 skid-steer robot can drive it; (3) a facing layer and four detected events (startle, slow steps,
 gesturing, wind-up) change \emph{how} the robot moves without changing \emph{where}.
 Online, a ROS\,2 follower tracks the plan at 25\,Hz, synchronized to the video player's clock and
@@ -50,6 +50,8 @@ corrected by a fixed overlooking camera that localizes an ArUco marker on the ro
 On 250 randomly chosen hand-labeled frames our tracking finds Jerry in all 96 frames that show him,
 with a correct box (IoU\,$\geq$\,0.5) in 92.
 The event detector is 88\,\% precise and finds 70\,\% of the events after adjudication.
+In an audience study with ten viewers, seven agreed that the robot matched Jerry; they noticed its path
+and rhythm but mostly missed its quick gestures.
 \end{abstract}
 
 \begin{IEEEkeywords}

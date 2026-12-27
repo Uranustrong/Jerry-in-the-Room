@@ -51,7 +51,7 @@ four closest clicked frames, since with all clicked frames the run time grows sh
 The result is a mask of Jerry in every frame, from which we derive his box, centre and area.
 
 \subsubsection{YOLO as an independent check}
-SAM\,2's memory makes it robust to brief occlusion, but when it slips onto a lamp or onto Tom it keeps
+SAM\,2's memory makes it robust to brief occlusion, but when it slips onto a table leg or onto Tom it keeps
 following the wrong object (Fig.~\ref{fig:yolo}).
 A detector that judges every frame on its own does not have this failure mode, but no detector knows
 Jerry: COCO \cite{lin2014coco} has no cartoon mouse, and the Tom-and-Jerry data sets shared online are
@@ -91,7 +91,7 @@ In the final run the repair removed 89 frames of mask and added one box prompt.
   \centering
   \includegraphics[width=\columnwidth]{sam2_vs_yolo.jpg}
   \caption{The same frame tracked by SAM\,2 alone (left) and with the YOLO check (right). SAM\,2 alone
-           has slid onto the lamp after Jerry left; the unconfirmed mask is removed.}
+           has slid onto a table leg after Jerry left; the unconfirmed mask is removed.}
   \label{fig:yolo}
 \end{figure}
 
