@@ -9,7 +9,8 @@ Task~2 recovers how he moves through the room and turns this movement into a pat
 robot can drive.
 Task~3 keeps that path but changes how the robot moves along it: which way it faces, and four short motions
 that reflect what Jerry is doing.
-During the show, the robot follows the finished plan in sync with the video.
+During the show, the robot follows the finished plan in sync with the video (Section~\ref{sec:exec}), using a
+camera stand and a laptop mount that we built (Section~\ref{sec:hardware}).
 
 One idea runs through all offline tasks: the whole clip is known before the show, so every step can look
 ahead.
@@ -21,7 +22,7 @@ video time $t$, the robot's planned position $(x, y)$ on the stage, its heading 
 feed-forward linear and angular velocities $(v, \omega)$.
 Stage coordinates run from the audience's left ($x = 0$) to right ($x = 3$\,m) and from the audience
 ($y = 0$) to the screen side ($y = 2$\,m); $\theta = 0$ points to the audience's right, i.e.\ parallel to
-the screen.
+the front edge of the stage.
 
 %---------------------------------------------------------------------------------------------------
 \subsection{Task 1: Tracking Jerry}
@@ -99,8 +100,8 @@ In the final run the repair removed 89 frames of mask and added one box prompt.
 \label{sec:task2}
 
 Task~1 tells us where Jerry is on the screen, but the robot needs to know how he moves in the room.
-The two differ, because the camera pans, zooms and cuts.
-We therefore first measure Jerry's movement independently of the camera, and then plan a path that keeps
+The two differ, because the cartoon's camera pans, zooms and cuts.
+We therefore first measure Jerry's movement independently of this camera, and then plan a path that keeps
 his timing but respects the limits of the stage and the robot.
 
 \begin{figure}[t]
@@ -124,7 +125,7 @@ A \emph{colour check} discards stretches of at least 2\,s in which the colour of
 Jerry's; in our clip these are 31 frames in which the mask sat mostly on Tom's ear.
 
 \subsubsection{Compensating camera pans}
-The camera often follows Jerry, so he can stay at the same screen position while he runs.
+The cartoon's camera often follows Jerry, so he can stay at the same screen position while he runs.
 Fig.~\ref{fig:pan} shows an example: in two frames one second apart, Jerry is at almost the same spot on
 screen, although the background behind him has changed.
 Using only his screen position, the robot would stand still.
@@ -136,7 +137,7 @@ finds the motion that most of them share.
 On flat backgrounds with too few features we fall back to phase correlation \cite{kuglin1975phase}.
 A character or object that the camera follows can be mistaken for the background, so we also extract weaker
 motions from the remaining matches and keep an ongoing pan going when the strongest motion suddenly stops.
-The shifts add up to a camera position $c$.
+The shifts add up to the position $c$ of the cartoon's camera.
 
 With the camera position we can compute Jerry's lateral position $X_i$ in the room for every frame $i$.
 In each shot it starts at his screen position and is then updated from frame to frame:
@@ -189,8 +190,8 @@ A block that needs more room than the stage has is scaled down.
 
 The path also respects the limits of the Scout Mini.
 When it turns, its wheels slip, which odometry cannot see.
-The robot therefore stays parallel to the screen and drives forwards or backwards for Jerry's lateral motion,
-and depth changes become gentle diagonals.
+The robot therefore stays parallel to the front edge of the stage and drives forwards or backwards for Jerry's
+lateral motion, and depth changes become gentle diagonals.
 Speeds below 4\,cm/s are set to zero, since the motors can stall or stutter there.
 
 %---------------------------------------------------------------------------------------------------
@@ -213,7 +214,7 @@ We therefore choose all turns together, looking at the whole clip.
 Using dynamic programming, we find the combination in which the robot spends the least time facing away from
 Jerry's next visible movement, with a penalty of 1\,s per turn so that it does not turn for a short step.
 Wheel slip can make odometry misjudge such a turn by tens of degrees, so facing needs an external heading
-measurement.
+measurement, which the camera on our stand provides (Section~\ref{sec:exec}).
 
 \subsubsection{Events}
 \label{sec:events}
