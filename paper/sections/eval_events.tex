@@ -6,13 +6,13 @@
 \label{sec:eval-events}
 
 \subsubsection{Protocol}
-One author labeled the whole video (457.6\,s) with a tool (\texttt{annotate\_events.py}) that never
+One author labeled the whole video (457.6\,s) with a labeling tool that never
 shows the detector output.
 A startle is labeled as one moment, the other three events as intervals; a label and a detection
 match if they have the same kind and overlap once each is widened by 0.5\,s.
 Blind, the two barely agree: of 26 detections and 16 labels only 2 match (precision 8\,\%, recall
 12\,\%).
-The same author therefore reviewed all 34 disagreements in a replay tool (\texttt{review\_events.py})
+The same author therefore reviewed all 34 disagreements in a replay tool
 against written definitions that look at motion only, e.g.\ a wind-up is ``standing in place with the
 body moving for about a second, then running off fast''.
 We judge motion rather than intent because the robot reproduces Jerry's motion: a stop, a hold and a
@@ -26,7 +26,8 @@ After adjudication the detector reaches a precision of 88\,\% (23 of 26) and a r
 Most of the blind gap is subtle motion that the labeler overlooked: 19 of the 20 events that only the
 detector found are real by the definitions, among them all 12 detected gestures, of which the blind
 labels contain 3.
-Two naming conflicts went to the detector's wind-up, where the labeler had judged by what Jerry seemed
+In two cases the labeler and the detector gave the same moment different events; both went to the
+detector's wind-up, since the labeler had judged by what Jerry seemed
 to intend.
 
 \begin{table}[t]
@@ -52,7 +53,7 @@ The startle rule is strict on purpose: Jerry must stand still for at least 0.6\,
 after a stop), the run must exceed 3 of his sizes per second, and his mask must stay steady in size.
 A false startle makes the robot twist on the spot for no visible reason, which an audience notices at
 once, whereas a missed one only leaves out a flourish.
-Sorting the misses by the condition that stops the candidate nearest to firing, four fail on a pause
+Of the ten missed startles, four fail on a pause
 that is too short, three on a run that is too slow, two on an unsteady or missing mask and one on a
 run that is too short.
 Animated characters hold a pose for only a few frames, so thresholds taken from physical intuition are
